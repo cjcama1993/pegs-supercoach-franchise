@@ -2635,7 +2635,7 @@
     main.innerHTML = `${pageHeader(`${currentSeason()} season`,'Ladder',personalised?`Your live franchise ladder through Round ${personalisedCurrentRound()}, using completed results only.`:active?'Calculated only from rounds the Commissioner has finalised. This ladder is also the source for the mid-season draft order.':'Calculated from the 2026 workbook regular season. Finals are shown separately.')}${mySummary}
       <div class="card ladder-card"><div class="table-wrap" style="border:0;border-radius:0"><table class="data-table"><caption>${currentSeason()} regular-season ladder</caption><thead><tr><th>#</th><th>Team</th><th>P</th><th>W</th><th>L</th><th>D</th><th>PF</th><th>PA</th><th>%</th><th>Pts</th><th>Last 5</th></tr></thead><tbody>${rows}</tbody></table></div></div>
       <section class="card card-pad" style="margin-top:16px"><div class="notice"><strong>Draft link:</strong> when the Mid-Season Draft is activated, this ladder is snapshotted in reverse order. Later ladder changes do not change that draft order.</div></section>
-      ${(()=>{const regular=Number(activeSeasonSetup()?.pegsRegularRounds||20),finals=personalised&&personalisedCurrentRound()<=regular?[]:effectiveFinals();return finals.length?`<section class="card card-pad" style="margin-top:16px"><div class="section-title"><h2>${currentSeason()} finals</h2></div><div class="finals-list">${finals.map(f=>`<div class="final-card"><div class="final-team">${teamIdentity(f.home,'sm')}<div class="final-score">${f.homeScore??'-'}</div></div><div><div class="final-round">${esc(f.label||roundLabel(f.round))}</div><div class="vs-dot" style="width:34px;height:34px;font-size:10px">VS</div></div><div class="final-team">${f.away?teamIdentity(f.away,'sm'):'TBC'}<div class="final-score">${f.awayScore??'-'}</div></div></div>`).join('')}</div></section>`:'';})()}`;
+      ${(()=>{const regular=Number(activeSeasonSetup()?.pegsRegularRounds||20),finals=personalised&&personalisedCurrentRound()<=regular?[]:effectiveFinals();return finals.length?`<section class="card card-pad ladder-finals" style="margin-top:16px"><div class="section-title"><h2>${currentSeason()} finals</h2></div>${ladderFinalsHtml(finals)}</section>`:'';})()}`;
   }
 
   function availablePlayers() {
@@ -2644,24 +2644,31 @@
     return pool.filter(p=>!rostered.has(canonicalPlayerName(p.player))&&(!q||String(p.player).toLowerCase().includes(q)||String(p.club).toLowerCase().includes(q)||String(p.position).toLowerCase().includes(q))).slice(0,120);
   }
 
+  function draftTerms(state=getDraftState()){
+    const type=normalizedDraftType(state?.type||'Pre-Season'),season=Number(state?.season||draftSeasonFor(type)||currentSeason());
+    if(type==='Rookie Draft')return {type,season,contract:'Rookie',status:'Interchange',contractEnd:season+1,title:'Rookie contract · Interchange',detail:`Joins your Interchange on a Rookie contract for the ${season} season.`};
+    if(type==='Mid-Season')return {type,season,contract:'Main',status:'Field',contractEnd:season+3,title:'Main contract · 2.5 seasons',detail:`Joins your Main contract list for the rest of ${season}, plus ${season+1} and ${season+2}.`};
+    return {type,season,contract:'Main',status:'Field',contractEnd:season+3,title:'Main contract · 3 seasons',detail:`Joins your Main contract list for ${season}, ${season+1} and ${season+2}.`};
+  }
   function validateDraft(teamKey, player, contract, status, fixedPosition='') {
     const t=effectiveTeam(teamKey),price=Number(player?.price||player?.startPrice||0),pos=String(fixedPosition||String(player?.position||'').split('/')[0]).toUpperCase();
     const checks=[];if(!player)return checks;
-    const draftType=normalizedDraftType(getDraftState().type||'Pre-Season'),isRookieDraft=draftType==='Rookie Draft',isMain=contract==='Main',isField=status==='Field',newMain=t.caps.main+(isMain?price:0),newField=t.caps.field+(isField?price:0),newRookie=t.caps.rookie+(!isMain?price:0),newMainCount=(t.counts.main||0)+(isMain?1:0),newRookieCount=(t.counts.rookie||0)+(!isMain?1:0),newFieldCount=t.counts.field+(isField?1:0),newPos=(t.counts[pos]||0)+(isField?1:0);
+    const terms=draftTerms(),isRookieDraft=terms.type==='Rookie Draft',isMain=terms.contract==='Main',isField=terms.status==='Field',newMain=t.caps.main+(isMain?price:0),newField=t.caps.field+(isField?price:0),newRookie=t.caps.rookie+(!isMain?price:0),newMainCount=(t.counts.main||0)+(isMain?1:0),newRookieCount=(t.counts.rookie||0)+(!isMain?1:0),newFieldCount=t.counts.field+(isField?1:0),newPos=(t.counts[pos]||0)+(isField?1:0);
     const rostered=new Set(Object.values(effectiveRosters()).flat().map(p=>canonicalPlayerName(p.player)));
     const validPositions=String(player?.position||'').toUpperCase().split('/').filter(Boolean);
     checks.push({label:'Player is currently unrostered',pass:!rostered.has(canonicalPlayerName(player.player)),detail:player.player});
     checks.push({label:'Frozen draft price available',pass:price>0,detail:money(price)});
     checks.push({label:'PEGS contract position',pass:Boolean(pos)&&validPositions.includes(pos),detail:pos||'Choose position'});
-    checks.push({label:'Draft contract type',pass:isRookieDraft?!isMain:isMain,detail:isRookieDraft?'Rookie contract required':'Main contract required'});
-    if(isRookieDraft)checks.push({label:'Rookie List placement',pass:!isField,detail:'Rookie Draft selections start on the Rookie List'});
+    if(isRookieDraft){
+      checks.push({label:'Rookie contract cap',pass:newRookie<=D.rules.rookieContractCap,detail:`${compactMoney(newRookie)} / ${compactMoney(D.rules.rookieContractCap)}`});
+      checks.push({label:'Rookie list size',pass:newRookieCount<=3,detail:`${newRookieCount} / 3`});
+      return checks;
+    }
     checks.push({label:'Main contract cap',pass:newMain<=D.rules.mainContractCap,detail:`${compactMoney(newMain)} / ${compactMoney(D.rules.mainContractCap)}`});
-    checks.push({label:'Field salary cap',pass:newField<=D.rules.fieldCap,detail:`${compactMoney(newField)} / ${compactMoney(D.rules.fieldCap)}`});
-    checks.push({label:'Rookie contract cap',pass:newRookie<=D.rules.rookieContractCap,detail:`${compactMoney(newRookie)} / ${compactMoney(D.rules.rookieContractCap)}`});
-    checks.push({label:'Rookie List size',pass:newRookieCount<=3,detail:`${newRookieCount} / 3`});
     checks.push({label:'Main contract list size',pass:newMainCount<=28,detail:`${newMainCount} / 28`});
+    checks.push({label:'Field salary cap',pass:newField<=D.rules.fieldCap,detail:`${compactMoney(newField)} / ${compactMoney(D.rules.fieldCap)}`});
     checks.push({label:'Field list size',pass:newFieldCount<=D.rules.maxFieldPlayers,detail:`${newFieldCount} / ${D.rules.maxFieldPlayers}`});
-    if(isField&&pos)checks.push({label:`${pos} position limit`,pass:newPos<=(D.rules.positionMax[pos]||99),detail:`${newPos} / ${D.rules.positionMax[pos]||'-'}`});
+    if(pos)checks.push({label:`${pos} position limit`,pass:newPos<=(D.rules.positionMax[pos]||99),detail:`${newPos} / ${D.rules.positionMax[pos]||'-'}`});
     return checks;
   }
 
@@ -2741,13 +2748,13 @@
       <article class="card draft-sim"><span class="eyebrow">${ds.active?'Current selection':'Player explorer'}</span><h2>${ds.active?`${esc(team(currentTeam).name)} is on the clock`:'Draft selections are closed'}</h2><p class="muted-copy">${ds.active?'The available pool is the frozen pre-draft AFL/SuperCoach snapshot less players already on a PEGS list.':'You can inspect the most recently loaded player pool.'}</p>
       <div class="field-group"><label for="draft-search">Find available player</label><input class="search-input" id="draft-search" value="${esc(draftSearch)}" placeholder="Search player, club or position"></div>
       <div class="draft-search-results" id="draft-search-results">${results.map(p=>`<button class="player-option ${selected?.player===p.player?'selected':''}" data-action="select-draft-player" data-player="${esc(p.player)}"><span><strong>${esc(p.player)}</strong><small>${esc(p.position)} - ${esc(p.club)}${Number(p.average||0)?` - Avg ${Number(p.average).toFixed(1)}`:''}</small></span><span class="money"><strong>${money(p.price||p.startPrice)}</strong><small>${ds.active?'frozen':'price'}</small></span></button>`).join('')||'<div class="empty">No available players match.</div>'}</div>
-      <div class="form-grid" style="margin-top:14px">${(()=>{const rookie=normalizedDraftType(ds.type)==='Rookie Draft';return `<div class="field-group"><label for="draft-contract">Contract</label><select class="select" id="draft-contract" disabled><option>${rookie?'Rookie':'Main'}</option></select><small>${rookie?'Rookie Draft selections are one-season Rookie contracts, expiring before the next preseason.':normalizedDraftType(ds.type)==='Mid-Season'?'Mid-Season selections are 2.5-year Main contracts (remainder of this season plus two full seasons).':'Pre-Season selections are 2-year Main contracts.'}</small></div><div class="field-group"><label for="draft-status">List location</label><select class="select" id="draft-status" ${rookie?'disabled':''}>${rookie?'<option>Interchange</option>':'<option>Field</option><option>Interchange</option>'}</select><small>${rookie?'Rookie Draft players start on the Rookie List.':''}</small></div>`;})()}<div class="field-group"><label for="draft-fixed-position">PEGS position for contract</label><select class="select" id="draft-fixed-position" ${selected?'':'disabled'}>${selected?String(selected.position||'').split('/').map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join(''):'<option>Select player first</option>'}</select></div></div>
-      <div id="draft-check-output">${selected?draftCheckOutput(currentTeam,selected,normalizedDraftType(ds.type)==='Rookie Draft'?'Rookie':'Main',normalizedDraftType(ds.type)==='Rookie Draft'?'Interchange':'Field',myTurn,false,String(selected.position||'').split('/')[0]):'<div class="notice" style="margin-top:16px">Select an available player to run the salary-cap, list-size and positional checks.</div>'}</div></article></section>`;
+      <div class="form-grid draft-terms-grid" style="margin-top:14px">${(()=>{const terms=draftTerms(ds);return `<div class="field-group"><span class="field-label" id="draft-terms-label">Contract terms</span><div class="draft-terms" role="group" aria-labelledby="draft-terms-label"><span class="eyebrow">${esc(terms.type==='Rookie Draft'?'Rookie Draft':terms.type+' Draft')}</span><strong>${esc(terms.title)}</strong><small>${esc(terms.detail)} Expires before the ${terms.contractEnd} season.</small></div></div>`;})()}<div class="field-group"><label for="draft-fixed-position">PEGS position for contract</label><select class="select" id="draft-fixed-position" ${selected?'':'disabled'}>${selected?String(selected.position||'').split('/').map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join(''):'<option>Select player first</option>'}</select></div></div>
+      <div id="draft-check-output">${selected?draftCheckOutput(currentTeam,selected,draftTerms(ds).contract,draftTerms(ds).status,myTurn,false,String(selected.position||'').split('/')[0]):'<div class="notice" style="margin-top:16px">Select an available player to run the salary-cap, list-size and positional checks.</div>'}</div></article></section>`;
     startDraftTicker();
   }
 
   function applyDirectDraftPickLocal(state,key,pick,p,contract,status,fixedPosition){
-    const season=Number(state.season||draftSeasonFor(state.type)),draftType=normalizedDraftType(state.type),contractEnd=draftType==='Rookie Draft'?season+1:draftType==='Mid-Season'?season+3:season+2,action={type:'Drafted',status:'CONFIRMED',phase:draftType,draftSeason:season,sessionId:state.sessionId||'',pick,team:key,player:p.player,position:fixedPosition,club:p.club||'',contract,listStatus:status,salary:Number(p.price||p.startPrice||0),contractEnd,timestamp:new Date().toISOString(),detail:`${draftType} pick ${pick}: ${p.player} (${fixedPosition}) · ${money(p.price||p.startPrice||0)}`};
+    const season=Number(state.season||draftSeasonFor(state.type)),draftType=normalizedDraftType(state.type),contractEnd=draftType==='Rookie Draft'?season+1:season+3,action={type:'Drafted',status:'CONFIRMED',phase:draftType,draftSeason:season,sessionId:state.sessionId||'',pick,team:key,player:p.player,position:fixedPosition,club:p.club||'',contract,listStatus:status,salary:Number(p.price||p.startPrice||0),contractEnd,timestamp:new Date().toISOString(),detail:`${draftType} pick ${pick}: ${p.player} (${fixedPosition}) · ${money(p.price||p.startPrice||0)}`};
     addCommissionerAction(action);const next=advanceDraftLocal('SELECTED');
     if(!next.active){const dt=normalizedDraftType(state.type);if(dt==='Pre-Season')setRosterCyclePhase('ROOKIE_DRAFT',{season,reason:'preseason_draft_complete'});else if(dt==='Rookie Draft'){captureScoringSnapshot('Pre-Season',1,season);setRosterCyclePhase('ROSTERS_LOCKED',{season,reason:'rookie_draft_complete'});}else if(dt==='Mid-Season'){const from=nextUnfinalizedScoringRound();captureScoringSnapshot('Mid-Season',from,season);setRosterCyclePhase('POST_MIDSEASON_LOCKED',{season,reason:'midseason_draft_complete'});}}
     return action;
@@ -2758,7 +2765,7 @@
     if(!state.active){toast('The draft is closed.');render();return;}
     if(!teamLoggedIn()){toast('Team Login required to draft.');return;}
     if(loggedTeamKey()!==key){toast(`It is ${team(key).owner}'s pick.`);return;}
-    const rookie=normalizedDraftType(state.type)==='Rookie Draft',contract=rookie?'Rookie':'Main',status=rookie?'Interchange':(document.getElementById('draft-status')?.value||'Field'),fixedPosition=document.getElementById('draft-fixed-position')?.value||String(p?.position||'').split('/')[0];
+    const terms=draftTerms(state),contract=terms.contract,status=terms.status,fixedPosition=document.getElementById('draft-fixed-position')?.value||String(p?.position||'').split('/')[0];
     const checks=validateDraft(key,p,contract,status,fixedPosition);if(!p||!checks.length||!checks.every(c=>c.pass)){toast('That selection is blocked by the league rules.');return;}
     try{
       if(backendConfigured()){
@@ -2769,6 +2776,15 @@
       }else applyDirectDraftPickLocal(state,key,pick,p,contract,status,fixedPosition);
       draftSelection=null;toast(`Pick ${pick} confirmed. ${p.player} has been added to ${team(key).name}.`);render();
     }catch(e){toast(e.message||'Could not complete the draft pick.');}
+  }
+
+  function ladderFinalsHtml(finals){
+    const num=v=>v===null||v===undefined||v===''||!Number.isFinite(Number(v))?null:Number(v);
+    const side=(key,score,state,align)=>`<div class="lf-side ${align}${state?' '+state:''}">${key?teamIdentity(key,'sm'):'<div class="lf-tbc">To be confirmed</div>'}<span class="lf-score">${score===null?'–':score}${state==='won'?'<span class="screen-reader-only"> (winner)</span>':''}</span></div>`;
+    return `<div class="lf-list">${finals.map(f=>{
+      const label=String(f.label||roundLabel(f.round)||'Final'),h=num(f.homeScore),a=num(f.awayScore),done=Boolean(f.home&&f.away&&h!==null&&a!==null&&h!==a),hw=done&&h>a,aw=done&&a>h,grand=/grand/i.test(label);
+      return `<article class="lf-card${grand?' is-grand':''}"><div class="lf-stage"><span>${esc(label)}</span>${Number(f.round)?`<small>Round ${Number(f.round)}</small>`:''}${grand&&done?`<em class="lf-premier">Premiers · ${esc(team(hw?f.home:f.away).name)}</em>`:''}</div>${side(f.home,h,hw?'won':aw?'lost':'','home')}<span class="lf-vs" aria-hidden="true">v</span>${side(f.away,a,aw?'won':hw?'lost':'','away')}</article>`;
+    }).join('')}</div>`;
   }
 
   function draftCheckOutput(teamKey,player,contract,status,canSubmit=false,alreadyPending=false,fixedPosition='') {
@@ -3950,7 +3966,8 @@
     const p=draftSelection?draftPlayerByName(draftSelection):null;
     if(!p){out.innerHTML='<div class="notice" style="margin-top:16px">Select an available player to run the salary-cap and positional checks.</div>';return;}
     const state=getDraftState(),key=currentDraftTeam(state),canSubmit=Boolean(state.active&&teamLoggedIn()&&loggedTeamKey()===key);
-    out.innerHTML=draftCheckOutput(key,p,document.getElementById('draft-contract').value,document.getElementById('draft-status').value,canSubmit,false,document.getElementById('draft-fixed-position')?.value||String(p.position||'').split('/')[0]);
+    const terms=draftTerms(state);
+    out.innerHTML=draftCheckOutput(key,p,terms.contract,terms.status,canSubmit,false,document.getElementById('draft-fixed-position')?.value||String(p.position||'').split('/')[0]);
   }
 
   // =====================================================================
@@ -3965,7 +3982,7 @@
   //  * League history is individual records replayed in the order things
   //    happened; the server rebuilds every roster itself.
   // =====================================================================
-  const APP_VERSION = '15.0.4';
+  const APP_VERSION = '15.0.5';
   const STATE_VERSIONS_KEY = 'pegs-state-versions-v15';
   const HISTORY_HEAD_KEY = 'pegs-history-head-v15';
   const RESULTS_VERSIONS_KEY = 'pegs-results-versions-v15';

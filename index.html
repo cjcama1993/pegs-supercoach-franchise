@@ -2,6 +2,7 @@
 <html lang="en-AU">
 <head>
   <meta charset="utf-8">
+  <script>/* If a WebP picture is missing from the website, use its PNG twin. */addEventListener('error',function(e){var i=e.target;if(i&&i.tagName==='IMG'&&/\/assets\/.+\.webp(\?|$)/.test(i.src)&&!i.getAttribute('data-png')){i.setAttribute('data-png','1');window.PEGS_NO_WEBP=1;e.stopPropagation();i.src=i.src.replace(/\.webp(\?|$)/,'.png$1');}},true);</script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#07111c">
   <meta name="description" content="PEGS Supercoach Franchise league hub - teams, ladder, draft, results and head-to-head matchups.">
@@ -11,7 +12,7 @@
   <link rel="apple-touch-icon" href="assets/pegs-icon-180.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="PEGS">
-  <link rel="stylesheet" href="styles.css?v=15.0.3">
+  <link rel="stylesheet" href="styles.css?v=15.0.4">
 </head>
 <body class="pegs-access-locked pegs-booting">
   <div id="access-gate" class="access-gate" aria-labelledby="access-login-title">
@@ -209,6 +210,6 @@
   </dialog>
 
   <script src="config.js"></script>
-  <script src="boot.js?v=15.0.3"></script>
+  <script src="boot.js?v=15.0.4"></script>
 </body>
 </html>

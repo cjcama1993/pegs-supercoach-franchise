@@ -2,7 +2,7 @@
 // App files: network first (so a reload always gets the newest version),
 // falling back to the saved copy when offline. Images: saved copy first.
 // League data and the PEGS server are never cached here.
-const VERSION = '15.0.0';
+const VERSION = '15.0.3';
 const CACHE = `pegs-app-${VERSION}`;
 const SHELL = ['./', './index.html', './styles.css', './boot.js', './app.js', './config.js', './vendor/pegs-xlsx.js', './manifest.webmanifest', './pegs-icon.svg', './assets/pegs-notify-192.png', './assets/stadium-theatrical.webp', './assets/intro/pegs-crest.webp', './assets/intro/afl-emblem.webp'];
 
@@ -28,7 +28,8 @@ self.addEventListener('fetch', e => {
     })));
     return;
   }
-  e.respondWith(fetch(req).then(res => {
+  // Always check with the server (no stale copies from the browser's own cache).
+  e.respondWith(fetch(req, { cache: 'no-cache' }).then(res => {
     if (res.ok && (req.mode === 'navigate' || /\.(js|css|webmanifest|html)$/i.test(url.pathname) || url.pathname.endsWith('/'))) {
       const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy));
     }

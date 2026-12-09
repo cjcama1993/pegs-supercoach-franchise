@@ -1349,3 +1349,6 @@ li.bad{border-color:rgba(227,38,54,.45)!important}
 .cc-step.done{width:20px;height:20px;border-radius:50%;background:rgba(62,207,142,.14);color:#5fdca3}
 .cc-step.done svg{width:12px;height:12px}
 .cc-step.now{height:20px;padding:0 8px;border-radius:999px;background:#2563eb;color:#fff;font-size:10.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
+/* Moves: space around "Elevations used" */
+.notice.elevation-used-notice{margin:10px 0 18px}
+.settings-version{margin:18px 0 0;text-align:center;font-size:12px;color:#8ea2b5}

@@ -1277,3 +1277,75 @@ li.bad{border-color:rgba(227,38,54,.45)!important}
 .league-file-list small{color:var(--muted)}
 .league-file-steps{margin:10px 0 0;padding-left:20px;display:grid;gap:6px;color:var(--text)}
 .league-files-card code,.league-file-steps code{font-size:.92em;background:rgba(255,255,255,.06);padding:1px 5px;border-radius:5px}
+
+/* ---- Control Centre: sidebar navigation (v15) ---- */
+.icon-button svg{display:block}
+#commissioner-dialog{width:min(1240px,calc(100% - 40px))}
+#commissioner-dialog[open]{display:flex;flex-direction:column;height:min(900px,calc(100dvh - 40px));max-height:none;overflow:hidden}
+#commissioner-dialog .dialog-head{position:relative;flex:0 0 auto;padding:14px 20px}
+#commissioner-dialog .dialog-head h2{font-size:20px}
+#commissioner-content{flex:1 1 auto;min-height:0;display:flex}
+.cc-layout{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:248px minmax(0,1fr);padding:0}
+.cc-section-picker{display:none}
+.cc-nav{display:flex;flex-direction:column;gap:20px;min-height:0;padding:18px 12px 14px;border-right:1px solid var(--line);background:#0a1622;overflow-y:auto;overscroll-behavior:contain}
+.cc-nav-group ul{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.cc-nav-heading{margin:0 0 6px;padding:0 10px;font-size:11px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:#8ea2b5}
+.cc-nav-item{position:relative;display:flex;align-items:center;gap:11px;width:100%;min-height:38px;padding:8px 10px;border:0;border-radius:9px;background:transparent;color:#c9d6e2;font:inherit;font-size:14px;font-weight:600;line-height:1.2;text-align:left;cursor:pointer;transition:background-color .15s var(--ease-out),color .15s var(--ease-out)}
+.cc-nav-item:hover{background:rgba(255,255,255,.05);color:#fff}
+.cc-nav-item.active{background:rgba(77,145,255,.15);color:#fff}
+.cc-nav-item.active::before{content:"";position:absolute;left:-12px;top:9px;bottom:9px;width:3px;border-radius:0 3px 3px 0;background:var(--blue)}
+.cc-nav-item:focus-visible,.cc-logout:focus-visible,.cc-section-picker:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+.cc-icon{width:18px;height:18px;flex:0 0 18px;color:#7f95a9;transition:color .15s var(--ease-out)}
+.cc-nav-item:hover .cc-icon,.cc-nav-item.active .cc-icon{color:#8dbbff}
+.cc-nav-label{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cc-count{min-width:22px;height:20px;padding:0 7px;border-radius:999px;display:inline-grid;place-items:center;font-size:11px;font-weight:800;font-variant-numeric:tabular-nums}
+.cc-count.amber{background:rgba(255,184,77,.16);color:#ffc66b}
+.cc-count.red{background:rgba(255,92,92,.16);color:#ff9a9a}
+.cc-nav-foot{margin-top:auto;padding:14px 10px 0;border-top:1px solid var(--line);display:grid;gap:12px}
+.cc-account{display:flex;align-items:center;gap:10px;min-width:0}
+.cc-account strong{display:block;font-size:13px}
+.cc-account small{display:block;font-size:12px;color:#96a6b6}
+.cc-account-dot{width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:#e0a84a;box-shadow:0 0 0 3px rgba(224,168,74,.16)}
+.cc-account-dot.on{background:#3ecf8e;box-shadow:0 0 0 3px rgba(62,207,142,.16)}
+.cc-logout{justify-self:start;min-height:34px;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:transparent;color:#c9d6e2;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.cc-logout:hover{background:rgba(255,255,255,.05);color:#fff}
+.cc-main{min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:22px 28px 36px}
+.cc-main>.admin-panel{margin-top:0}
+@media(max-width:760px){
+  #commissioner-dialog{width:100%;max-width:100%;margin:0;border:0;border-radius:0}
+  #commissioner-dialog[open]{height:100dvh;max-height:100dvh}
+  #commissioner-dialog .dialog-head{padding:10px 14px}
+  #commissioner-dialog .dialog-head h2{font-size:18px}
+  .cc-layout{display:flex;flex-direction:column}
+  .cc-section-picker{display:flex;align-items:center;gap:12px;flex:0 0 auto;margin:12px 14px 0;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:#0f2131;color:#fff;font:inherit;text-align:left;cursor:pointer}
+  .cc-picker-icon{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:rgba(77,145,255,.15)}
+  .cc-picker-icon .cc-icon{color:#8dbbff}
+  .cc-picker-text{flex:1 1 auto;min-width:0;display:grid}
+  .cc-picker-text small{font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#8ea2b5}
+  .cc-picker-text strong{font-size:16px}
+  .cc-chevron{width:20px;height:20px;color:#8ea2b5;transition:transform .2s var(--ease-out)}
+  .cc-layout.nav-open .cc-chevron{transform:rotate(180deg)}
+  .cc-nav{display:none;flex:1 1 auto;border-right:0;padding:16px 14px 20px;background:transparent}
+  .cc-layout.nav-open .cc-nav{display:flex}
+  .cc-layout.nav-open .cc-main{display:none}
+  .cc-nav-item{min-height:44px;font-size:15px}
+  .cc-nav-item.active::before{left:-14px}
+  .cc-main{flex:1 1 auto;padding:14px 14px 28px}
+}
+@media(prefers-reduced-motion:reduce){.cc-chevron,.cc-nav-item,.cc-icon{transition:none}}
+/* Players: keep the spelling form inside each row */
+.register-row>div:first-child{flex:1 1 220px;min-width:0}
+.register-row .alias-chips{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px;flex:1 1 320px;min-width:0}
+.register-row .alias-add{display:flex;align-items:center;gap:6px;flex:0 1 260px;min-width:0}
+.register-row .alias-add .search-input{flex:1 1 auto;min-width:0;width:auto;height:36px;padding:6px 10px;font-size:13px}
+.register-row .alias-add .compact-button{flex:0 0 auto;height:36px;padding:0 14px}
+@media(max-width:760px){.register-row .alias-chips{justify-content:flex-start;flex-basis:100%}.register-row .alias-add{flex:1 1 100%}}
+.cc-main:focus{outline:none}
+.cc-main:focus-visible{outline:2px solid var(--blue);outline-offset:-3px}
+/* Home and history: single full-width cards where a section was removed */
+.my-franchise-main-grid.is-single,.history-hero.is-single{grid-template-columns:minmax(0,1fr)}
+/* Season steps in the Control Centre sidebar */
+.cc-step{flex:0 0 auto;display:inline-grid;place-items:center}
+.cc-step.done{width:20px;height:20px;border-radius:50%;background:rgba(62,207,142,.14);color:#5fdca3}
+.cc-step.done svg{width:12px;height:12px}
+.cc-step.now{height:20px;padding:0 8px;border-radius:999px;background:#2563eb;color:#fff;font-size:10.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase}

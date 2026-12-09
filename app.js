@@ -191,18 +191,44 @@
     const fn=CONFIG.playerPhotoFunction||'supercoach-photo';
     return `${CONFIG.supabaseUrl.replace(/\/$/,'')}/functions/v1/${encodeURIComponent(fn)}?player=${encodeURIComponent(player)}&team=${encodeURIComponent(teamCode)}&v=3`;
   }
-  function retainPlayerPortrait(src){
-    if(!src||failedPlayerPortraits.has(src)||retainedPlayerPortraits.has(src))return;
-    const img=new Image();
-    retainedPlayerPortraits.set(src,img);
-    img.decoding='async';
-    img.onload=()=>{
-      const finish=()=>{loadedPlayerPortraits.add(src);failedPlayerPortraits.delete(src);};
-      if(typeof img.decode==='function')img.decode().then(finish).catch(finish);else finish();
-    };
-    img.onerror=()=>{failedPlayerPortraits.add(src);loadedPlayerPortraits.delete(src);retainedPlayerPortraits.delete(src);};
-    img.src=src;
+  // ---- Photo queue --------------------------------------------------------
+  const PHOTO_PARALLEL=4,PHOTO_TRIES=3,photoQueue={high:[],low:[],queued:new Set(),tries:new Map(),busy:0};
+  function isRemotePhoto(src){return /\/functions\/v1\//.test(String(src||''));}
+  // Local images (figurehead artwork) load straight away; remote photos wait their turn.
+  function photoAttr(src){
+    if(!isRemotePhoto(src)||loadedPlayerPortraits.has(src))return `src="${esc(src)}"`;
+    queuePhoto(src);return `data-photo="${esc(src)}"`;
   }
+  function queuePhoto(src,low=false){
+    if(!src||loadedPlayerPortraits.has(src)||failedPlayerPortraits.has(src))return;
+    if(photoQueue.queued.has(src)){if(!low){const i=photoQueue.low.indexOf(src);if(i>=0){photoQueue.low.splice(i,1);photoQueue.high.push(src);}}return;}
+    photoQueue.queued.add(src);(low?photoQueue.low:photoQueue.high).push(src);
+    queueMicrotask(pumpPhotos);
+  }
+  function pumpPhotos(){
+    while(photoQueue.busy<PHOTO_PARALLEL){
+      const src=photoQueue.high.shift()||photoQueue.low.shift();if(!src)return;
+      photoQueue.busy++;
+      const img=new Image();img.decoding='async';img.referrerPolicy='no-referrer';
+      const done=ok=>{
+        photoQueue.busy--;
+        if(ok){loadedPlayerPortraits.add(src);failedPlayerPortraits.delete(src);photoQueue.queued.delete(src);retainedPlayerPortraits.set(src,img);showPhoto(src);}
+        else{const n=(photoQueue.tries.get(src)||0)+1;photoQueue.tries.set(src,n);
+          if(n<PHOTO_TRIES)setTimeout(()=>{photoQueue.high.push(src);pumpPhotos();},n*3000);
+          else{failedPlayerPortraits.add(src);photoQueue.queued.delete(src);document.querySelectorAll('img[data-photo]').forEach(im=>{if(im.dataset.photo===src)im.remove();});}}
+        pumpPhotos();
+      };
+      img.onload=()=>done(true);img.onerror=()=>done(false);img.src=src;
+    }
+  }
+  function showPhoto(src){document.querySelectorAll('img[data-photo]').forEach(im=>{if(im.dataset.photo===src&&!im.getAttribute('src'))im.src=src;});}
+  // Screens are re-drawn often; any photo placeholder that appears is filled
+  // from the cache or queued, in page order.
+  new MutationObserver(muts=>{for(const m of muts)for(const n of m.addedNodes){if(n.nodeType!==1)continue;
+    const imgs=n.matches?.('img[data-photo]')?[n]:[...(n.querySelectorAll?.('img[data-photo]')||[])];
+    for(const im of imgs){const s=im.dataset.photo;if(im.getAttribute('src'))continue;if(loadedPlayerPortraits.has(s))im.src=s;else if(failedPlayerPortraits.has(s))im.remove();else queuePhoto(s);}
+  }}).observe(document.documentElement,{childList:true,subtree:true});
+  function retainPlayerPortrait(src){if(isRemotePhoto(src))queuePhoto(src,true);}
   function warmTeamPortraitCache(teamKey){
     const rows=effectiveRosters()?.[String(teamKey||'').toUpperCase()]||[];
     for(const rec of rows){const src=playerPhotoUrl(rec.player,rec.club);if(src)retainPlayerPortrait(src);}
@@ -212,7 +238,7 @@
     // Keep the initials visible until a portrait has actually decoded. If a
     // remote player photo is missing or malformed, the figurehead stays as a
     // clean branded fallback instead of showing a broken-image state.
-    return `<span class="team-figurehead ${size}" style="--accent:${esc(t.accent)}" title="${esc(p.player)} — ${esc(t.name)}"><span class="figurehead-fallback" aria-hidden="true">${esc(initials||t.code)}</span>${src?`<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="this.parentElement.classList.add('photo-ready')" onerror="this.remove()">`:''}</span>`;
+    return `<span class="team-figurehead ${size}" style="--accent:${esc(t.accent)}" title="${esc(p.player)} — ${esc(t.name)}"><span class="figurehead-fallback" aria-hidden="true">${esc(initials||t.code)}</span>${src?`<img ${photoAttr(src)} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="this.parentElement.classList.add('photo-ready')" onerror="this.remove()">`:''}</span>`;
   }
 
   function teamIdentity(key, size = '') {
@@ -799,7 +825,6 @@
     if(!commissionerBackendToken()&&!commissionerBackendRefreshToken()){sessionStorage.removeItem(COMM_SESSION_KEY);return false;}
     try{
       const who=await backendFetch('/rest/v1/rpc/pegs_whoami',{method:'POST',body:'{}'},true,'commissioner');
-      if(String(who?.role||'').toLowerCase()==='commissioner_mfa_required'){sessionStorage.removeItem(COMM_SESSION_KEY);return false;}
       if(String(who?.role||'').toLowerCase()!=='commissioner')throw new Error('Not a Commissioner session.');
       sessionStorage.setItem(COMM_SESSION_KEY,'1');return true;
     }catch(_){clearCommissionerSession();return false;}
@@ -811,9 +836,8 @@
   }
   async function commissionerBackendLogin(email,password){
     const {data,who}=await authenticateBackend(email,password),role=String(who?.role||'').toLowerCase();
-    if(role!=='commissioner'&&role!=='commissioner_mfa_required')throw new Error('This account is not the Commissioner account.');
+    if(role!=='commissioner')throw new Error('This account is not the Commissioner account.');
     sessionStorage.setItem(COMM_BACKEND_TOKEN_KEY,data.access_token||'');sessionStorage.setItem(COMM_BACKEND_REFRESH_KEY,data.refresh_token||'');
-    if(role==='commissioner_mfa_required')return {...data,mfaRequired:true};
     sessionStorage.setItem(COMM_SESSION_KEY,'1');updateSessionUI();return data;
   }
   async function commissionerAccessToken(){
@@ -836,7 +860,7 @@
     const auth=await authRes.json(),token=auth.access_token||'';if(!token)throw new Error('Commissioner password verification failed.');
     const whoRes=await fetch(base+'/rest/v1/rpc/pegs_whoami',{method:'POST',headers:{apikey:CONFIG.supabaseAnonKey,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}'});
     if(!whoRes.ok)throw new Error('Commissioner password verification failed.');
-    const who=await whoRes.json();if(!['commissioner','commissioner_mfa_required'].includes(String(who?.role||'').toLowerCase()))throw new Error('This password is not for the Commissioner account.');
+    const who=await whoRes.json();if(String(who?.role||'').toLowerCase()!=='commissioner')throw new Error('This password is not for the Commissioner account.');
     return true;
   }
   // v14.7.5 archive model: PEGS creates automatic archives only when a round
@@ -1147,9 +1171,8 @@
     main.innerHTML=`${teamNotificationBanner()}<section class="my-franchise-home" data-team="${esc(teamKey)}">
       <header class="card my-franchise-hero" style="--accent:${esc(t.accent)}"><div class="my-franchise-hero-team">${figurehead(teamKey,'lg')}<div><span class="badge green">YOUR FRANCHISE</span><span class="eyebrow">${currentSeason()} · ${seasonClosed?'Season complete':`Round ${d.currentRound}`}</span><h1>Welcome back, ${esc(t.owner)}</h1><p>${esc(t.name)}</p></div></div><div class="my-franchise-actions"><button class="primary-button" data-route="teams"><span class="action-icon" aria-hidden="true">◎</span><span>My Franchise</span></button><button class="secondary-button" data-route="${esc(matchRoute)}"><span class="action-icon" aria-hidden="true">VS</span><span>My Matchup</span></button><button class="secondary-button" data-route="transactions"><span class="action-icon" aria-hidden="true">⇄</span><span>My Moves</span></button></div></header>
       <section class="my-franchise-kpis" aria-label="Franchise overview"><article class="card my-kpi"><span>Ladder position</span><strong>${ordinal(ladder.position)}</strong><small>${ladder.points??0} pts · ${Number(ladder.percentage||0).toFixed(1)}%</small>${projected&&ladder.position&&projected.position!==ladder.position?`<em>Projected ${ordinal(projected.position)}</em>`:''}</article><article class="card my-kpi"><span>Season record</span><strong>${ladder.wins??0}–${ladder.losses??0}${ladder.draws?`–${ladder.draws}`:''}</strong><small>${ladder.played??0} completed</small></article><article class="card my-kpi"><span>Last result</span><strong>${esc(lastLabel)}</strong><small>${esc(lastSub)}</small></article><article class="card my-kpi"><span>Next fixture</span><strong>${esc(nextLabel)}</strong><small>${seasonClosed?'Off-season':(nextOpponent?esc(team(nextOpponent).name):'Fixture TBC')}</small></article></section>
-      <section class="my-franchise-main-grid"><article class="card card-pad my-current-match"><div class="section-title"><div><span class="eyebrow">Match centre</span><h2>${currentFixture&&!d.completed.some(x=>Number(x.round)===Number(currentFixture.round))?'Your current matchup':'Your next matchup'}</h2></div><button class="link-button" data-route="matchups">All matchups</button></div>${dashboardMatchupCard(d)}</article><article class="card card-pad my-team-snapshot"><div class="section-title"><div><span class="eyebrow">List health</span><h2>Team snapshot</h2></div><button class="link-button" data-route="teams">Full team</button></div><div class="my-snapshot-grid"><div><span>Players</span><strong>${d.roster.length}</strong></div><div><span>Field</span><strong>${d.summary.counts.field||0}</strong></div><div><span>Interchange</span><strong>${d.summary.counts.interchange||0}</strong></div><div><span>Score avg</span><strong>${d.scoreAvg||'—'}</strong></div><div><span>Expiring ${currentSeason()}</span><strong>${d.expiring}</strong></div><div><span>Roster</span><strong class="${rosterIsLegal(d.roster)?'legal-copy':'illegal-copy'}">${rosterIsLegal(d.roster)?'LEGAL':'REVIEW'}</strong></div></div></article></section>
+      <section class="my-franchise-main-grid is-single"><article class="card card-pad my-current-match"><div class="section-title"><div><span class="eyebrow">Match centre</span><h2>${currentFixture&&!d.completed.some(x=>Number(x.round)===Number(currentFixture.round))?'Your current matchup':'Your next matchup'}</h2></div><button class="link-button" data-route="matchups">All matchups</button></div>${dashboardMatchupCard(d)}</article></section>
       <section class="my-franchise-secondary-grid"><article class="card card-pad"><div class="section-title"><div><span class="eyebrow">Recent form</span><h2>Last five</h2></div><button class="link-button" data-route="results">Results</button></div><div class="my-form-line">${form}</div><div class="my-score-summary"><span>Regular-season score average</span><strong>${d.scoreAvg||'—'}</strong></div></article><article class="card card-pad"><div class="section-title"><div><span class="eyebrow">Your position</span><h2>Ladder neighbourhood</h2></div><button class="link-button" data-route="ladder">Full ladder</button></div><div class="my-mini-ladder">${nearby.map(r=>`<button data-route="team/${r.team}" class="my-mini-ladder-row ${r.team===teamKey?'is-me':''}"><b>${r.position}</b>${teamIdentity(r.team,'sm')}<span>${r.wins}-${r.losses}</span><strong>${r.points}</strong></button>`).join('')}</div></article></section>
-      <section class="my-franchise-secondary-grid"><article class="card card-pad"><div class="section-title"><div><span class="eyebrow">${esc(d.phase)}</span><h2>Your draft assets</h2></div><button class="link-button" data-route="draft">Draft room</button></div><div class="my-pick-list">${pickHtml}</div></article><article class="card card-pad"><div class="section-title"><div><span class="eyebrow">Franchise activity</span><h2>Your recent moves</h2></div><button class="link-button" data-route="transactions">All my moves</button></div><div class="transaction-list my-home-moves">${moves}</div></article></section>
     </section>`;
   }
   async function hashPin(pin) {
@@ -1212,7 +1235,7 @@
   function tradeVisualPlayerCard(teamKey,name){
     const rec=tradeAssetPlayerRecord(teamKey,name);if(!rec)return '';
     const t=team(teamKey),src=playerPhotoUrl(rec.player,rec.club),initials=String(rec.player||'').split(/\s+/).slice(0,2).map(x=>x[0]||'').join('').toUpperCase(),positions=positionChoices(rec.position||'');
-    return `<article class="trade-visual-player" style="--trade-accent:${esc(t.accent)}"><div class="trade-visual-headshot"><span>${esc(initials||t.code)}</span>${src?`<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">`:''}</div><div class="trade-visual-copy"><div class="trade-visual-player-top"><strong>${esc(rec.player)}</strong><b>${money(rec.salary)}</b></div><div class="trade-visual-position-row">${(positions.length?positions:[rec.position||'—']).map(pos=>`<span>${esc(pos)}</span>`).join('')}</div><small>${[rec.contract,rec.status,rec.contractEnd?`Renew ${rec.contractEnd}`:''].filter(Boolean).map(esc).join(' · ')||'Current PEGS player'}</small></div></article>`;
+    return `<article class="trade-visual-player" style="--trade-accent:${esc(t.accent)}"><div class="trade-visual-headshot"><span>${esc(initials||t.code)}</span>${src?`<img ${photoAttr(src)} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">`:''}</div><div class="trade-visual-copy"><div class="trade-visual-player-top"><strong>${esc(rec.player)}</strong><b>${money(rec.salary)}</b></div><div class="trade-visual-position-row">${(positions.length?positions:[rec.position||'—']).map(pos=>`<span>${esc(pos)}</span>`).join('')}</div><small>${[rec.contract,rec.status,rec.contractEnd?`Renew ${rec.contractEnd}`:''].filter(Boolean).map(esc).join(' · ')||'Current PEGS player'}</small></div></article>`;
   }
   function tradeVisualPickCard(teamKey,ref,type='Pre-Season'){
     const rec=tradeAssetPickRecord(ref,type),t=team(teamKey),origin=rec.originalOwner&&teamMap[rec.originalOwner]?team(rec.originalOwner).owner:'Original owner';
@@ -1221,7 +1244,7 @@
   function tradeVisualDelistCard(teamKey,name){
     const rec=tradeAssetPlayerRecord(teamKey,name);if(!rec)return '';
     const t=team(teamKey),src=playerPhotoUrl(rec.player,rec.club),initials=String(rec.player||'').split(/\s+/).slice(0,2).map(x=>x[0]||'').join('').toUpperCase();
-    return `<article class="trade-visual-player trade-visual-delist" style="--trade-accent:${esc(t.accent)}"><div class="trade-visual-headshot"><span>${esc(initials||t.code)}</span>${src?`<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">`:''}</div><div class="trade-visual-copy"><div class="trade-visual-player-top"><strong>${esc(rec.player)}</strong><b>− ${money(rec.salary)}</b></div><div class="trade-visual-position-row"><span>CONDITIONAL DELIST</span></div><small>Removed only if this trade is accepted and Commissioner-approved.</small></div></article>`;
+    return `<article class="trade-visual-player trade-visual-delist" style="--trade-accent:${esc(t.accent)}"><div class="trade-visual-headshot"><span>${esc(initials||t.code)}</span>${src?`<img ${photoAttr(src)} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">`:''}</div><div class="trade-visual-copy"><div class="trade-visual-player-top"><strong>${esc(rec.player)}</strong><b>− ${money(rec.salary)}</b></div><div class="trade-visual-position-row"><span>CONDITIONAL DELIST</span></div><small>Removed only if this trade is accepted and Commissioner-approved.</small></div></article>`;
   }
   function tradeVisualSide(teamKey,targetKey,assets,type='Pre-Season',conditionalDelists=[]){
     if(!teamKey)return '<div class="trade-visual-empty">Select a franchise.</div>';
@@ -2266,7 +2289,7 @@
   function directPlayerPortrait(player,size=''){
     const src=playerPhotoUrl(player.player,player.club),initials=String(player.player||'').split(/\s+/).slice(0,2).map(x=>x[0]||'').join('').toUpperCase(),usableSrc=src&&!failedPlayerPortraits.has(src),ready=usableSrc&&loadedPlayerPortraits.has(src);
     if(usableSrc)retainPlayerPortrait(src);
-    return `<span class="field-player-portrait ${size} ${ready?'photo-ready':''}" title="${esc(player.player)}" aria-hidden="true"><span>${esc(initials||'?')}</span>${usableSrc?`<img src="${esc(src)}" data-player-portrait="${esc(src)}" alt="" loading="${size==='field'?'eager':'lazy'}" decoding="async" fetchpriority="low" referrerpolicy="no-referrer">`:''}</span>`;
+    return `<span class="field-player-portrait ${size} ${ready?'photo-ready':''}" title="${esc(player.player)}" aria-hidden="true"><span>${esc(initials||'?')}</span>${usableSrc?`<img ${photoAttr(src)} data-player-portrait="${esc(src)}" alt="" loading="${size==='field'?'eager':'lazy'}" decoding="async" fetchpriority="low" referrerpolicy="no-referrer">`:''}</span>`;
   }
 
   function aflFieldPlayerCard(player,teamKey=''){
@@ -2384,7 +2407,7 @@
     content.innerHTML=`<div class="dialog-head player-profile-dialog-head"><div><span class="eyebrow">${esc(team(teamKey).name)} · Player profile</span><h2 id="player-profile-name">${esc(rec.player)}</h2></div><button type="button" class="icon-button player-profile-close" data-player-profile-close aria-label="Close player profile">×</button></div>
       <div class="player-profile-body">
         <section class="player-profile-hero" style="--player-team-accent:${esc(team(teamKey).accent)}">
-          <div class="player-profile-portrait"><span>${esc(initials||'?')}</span>${src?`<img src="${esc(src)}" alt="${esc(rec.player)}" loading="eager" decoding="async" referrerpolicy="no-referrer" onload="this.parentElement.classList.add('photo-ready')" onerror="this.remove()">`:''}</div>
+          <div class="player-profile-portrait"><span>${esc(initials||'?')}</span>${src?`<img ${photoAttr(src)} alt="${esc(rec.player)}" loading="eager" decoding="async" referrerpolicy="no-referrer" onload="this.parentElement.classList.add('photo-ready')" onerror="this.remove()">`:''}</div>
           <div class="player-profile-identity"><span class="badge neutral">${esc(club)}</span><h3>${esc(rec.player)}</h3><p>${esc(aflPosition)} · PEGS ${esc(pegsPosition)} · ${esc(rec.status||'Current list')}</p><small>${esc(team(teamKey).owner)} · ${esc(team(teamKey).name)}</small></div>
         </section>
         <section class="player-profile-stats" aria-label="${currentSeason()} SuperCoach performance">
@@ -2925,19 +2948,16 @@
       if(!existing || (!existing.spoon && h.spoon)) byYear.set(year,h);
     });
     const history=[...byYear.values()].sort((a,b)=>b.year-a.year);
-    main.innerHTML = `${pageHeader('Since 2018','League history','Premiers, runners-up, wooden spoons and the core rules that power the site.')}
-      <section class="history-hero"><article class="card trophy-card"><div class="trophy-mark" aria-hidden="true">&#127942;</div><span class="eyebrow kicker">2026 Premiers</span><h2>${esc(current?.premier||'')}</h2><p>${esc(current?.premierCoach||'')} - defeated ${esc(current?.runnerUp||'')} in the Grand Final.</p></article>
-      <article class="card card-pad"><div class="section-title"><h2>Core cap rules</h2></div><div class="stat-strip" style="grid-template-columns:1fr 1fr"><div class="stat-box"><span>Main contracts</span><strong>${compactMoney(D.rules.mainContractCap)}</strong></div><div class="stat-box"><span>Field cap</span><strong>${compactMoney(D.rules.fieldCap)}</strong></div><div class="stat-box"><span>Rookie contracts</span><strong>${compactMoney(D.rules.rookieContractCap)}</strong></div><div class="stat-box"><span>Max field list</span><strong>${D.rules.maxFieldPlayers}</strong></div></div></article></section>
-      <div class="honour-grid">${history.map(h=>`<article class="honour-item"><span class="eyebrow">${h.year}</span><strong>${esc(h.premier)}</strong><small>Premiers - ${esc(h.premierCoach)}</small><p style="margin:9px 0 0;font-size:12px"><b>Runner-up:</b> ${esc(h.runnerUp)}<br><b>Wooden spoon:</b> ${esc(h.spoon)}</p></article>`).join('')}</div>
-      <section class="card card-pad" style="margin-top:16px"><div class="section-title"><h2>Rules encoded in this build</h2></div><div class="rules-list">${D.rules.notes.map((n,i)=>`<div class="rule-item"><span class="rule-num">${i+1}</span><span>${esc(n)}</span></div>`).join('')}</div><div class="notice" style="margin-top:14px"><strong>Roster validation applied:</strong> Schulz's corrected current roster contains 28 players and is used consistently across caps, positions and player-count calculations.</div></section>`;
+    main.innerHTML = `${pageHeader('Since 2018','League history','Premiers, runners-up and wooden spoons, season by season.')}
+      <section class="history-hero is-single"><article class="card trophy-card"><div class="trophy-mark" aria-hidden="true">&#127942;</div><span class="eyebrow kicker">${esc(current?.year||'')} Premiers</span><h2>${esc(current?.premier||'')}</h2><p>${esc(current?.premierCoach||'')} - defeated ${esc(current?.runnerUp||'')} in the Grand Final.</p></article></section>
+      <div class="honour-grid">${history.map(h=>`<article class="honour-item"><span class="eyebrow">${h.year}</span><strong>${esc(h.premier)}</strong><small>Premiers - ${esc(h.premierCoach)}</small><p style="margin:9px 0 0;font-size:12px"><b>Runner-up:</b> ${esc(h.runnerUp)}<br><b>Wooden spoon:</b> ${esc(h.spoon)}</p></article>`).join('')}</div>`;
   }
 
   async function commissionerUI() {
     if (backendConfigured() && !commissionerLoggedIn()) {
       commissionerContent.innerHTML=`<div class="commissioner-body commissioner-login"><div class="commissioner-lock">C</div><span class="eyebrow">Private administration</span><h3>Commissioner login</h3><p>Commissioner Mode is an additional permission layer. Any active Team Login remains signed in while Commissioner controls are enabled.</p><div class="form-grid" style="margin-top:16px"><div class="field-group"><label for="comm-backend-email">Commissioner email</label><input class="search-input" id="comm-backend-email" type="email" autocomplete="username" value="${esc(CONFIG.commissionerEmail||'')}" placeholder="commissioner@example.com"></div><div class="field-group"><label for="comm-backend-password">Password</label><input class="search-input" id="comm-backend-password" type="password" autocomplete="current-password"></div></div><div class="button-row"><button class="primary-button" id="commissioner-backend-login">Login</button></div><div class="notice" style="margin-top:16px"><strong>Concurrent access:</strong> you can be signed into a franchise and have Commissioner Mode enabled at the same time. Disabling one does not log out the other.</div></div>`;
       const finish=async()=>{const entering=document.body.classList.contains('pegs-access-locked');sessionStorage.setItem(COMM_SESSION_KEY,'1');dismissDialog(commissionerDialog);updateSessionUI();toast('Commissioner Mode enabled.');if(window.PEGS_BOOT?.gateOnly){window.PEGS_BOOT.afterLogin();return;}void beginPostLoginSync().then(()=>syncServerAuthority()).catch(()=>{});if(entering)await completeSiteEntry({commissioner:true,mode:entryModeForLogin()});else render();};
-      const askCode=()=>{commissionerContent.innerHTML=`<div class="commissioner-body commissioner-login"><div class="commissioner-lock">C</div><span class="eyebrow">Two-step login</span><h3>Enter your code</h3><p>Open your authenticator app and enter the 6-digit code for PEGS.</p><div class="field-group" style="margin-top:16px"><label for="comm-mfa-code">6-digit code</label><input class="search-input mfa-code-input" id="comm-mfa-code" inputmode="numeric" autocomplete="one-time-code" maxlength="8"></div><p class="review-error" role="alert"></p><div class="button-row"><button class="primary-button" id="comm-mfa-submit">Continue</button></div></div>`;const input=document.getElementById('comm-mfa-code'),err=commissionerContent.querySelector('.review-error');const go=async()=>{try{const factors=(await mfaFactors()).filter(f=>f.status==='verified');if(!factors.length)throw new Error('No authenticator is set up for this account.');await mfaVerify(factors[0].id,input.value);await finish();}catch(e){err.textContent=e.message||'That code didn’t work. Try the newest code.';input.select();}};document.getElementById('comm-mfa-submit').addEventListener('click',go);input.addEventListener('keydown',e=>{if(e.key==='Enter')void go();});setTimeout(()=>input.focus(),30);};
-      const login=async()=>{try{const out=await commissionerBackendLogin(document.getElementById('comm-backend-email').value,document.getElementById('comm-backend-password').value);if(out?.mfaRequired){askCode();return;}await finish();}catch(e){toast(e.message||'Login failed.');}};
+      const login=async()=>{try{await commissionerBackendLogin(document.getElementById('comm-backend-email').value,document.getElementById('comm-backend-password').value);await finish();}catch(e){toast(e.message||'Login failed.');}};
       document.getElementById('commissioner-backend-login').addEventListener('click',login);
       document.getElementById('comm-backend-password').addEventListener('keydown',e=>{if(e.key==='Enter') login();});
       return;
@@ -2963,7 +2983,38 @@
   function commissionerTabs(){
     const waiting=proposalCache.filter(p=>p.status==='AWAITING_COMMISSIONER'&&p.type!=='DRAFT_PICK').length,missing=activeSeasonSetup()?missingScores().length:0;
     const groups=[['Every week',[['today','Today'],['scores','Rounds & scores'],['approvals','Requests',waiting]]],['Season',[['windows','Roster windows'],['draft','Draft'],['season','Season setup'],['finals','Finals']]],['Records',[['players','Players',missing],['activity','Activity'],['backups','Backups']]],['Setup',[['accounts','Teams & logins'],['figureheads','Figureheads']]]];
-    return `<nav class="admin-tabs admin-tab-groups" aria-label="Commissioner sections">${groups.map(([g,tabs])=>`<div class="admin-tab-group" role="group" aria-label="${esc(g)}"><span class="admin-tab-group-label">${esc(g)}</span>${tabs.map(([id,label,n])=>`<button class="tab-button ${commissionerTab===id?'active':''}" data-admin-tab="${id}" ${commissionerTab===id?'aria-current="page"':''}>${esc(label)}${n?` <span class="tab-count" aria-label="${n} waiting">${n}</span>`:''}</button>`).join('')}</div>`).join('')}</nav>`;
+    const countWord={approvals:'waiting',players:'missing'},steps=seasonStepStates();
+    groups.splice(0,groups.length,
+      ['Overview',[['today','Today']]],
+      [`${rosterCycleTargetSeason()} season`,[['season','Season setup'],['windows','Roster windows'],['draft','Draft'],['scores','Rounds & scores'],['finals','Finals'],['close','Season close']]],
+      ['Every week',[['approvals','Requests',waiting],['players','Players',missing]]],
+      ['Records',[['activity','Activity'],['backups','Backups']]],
+      ['League',[['accounts','Teams & logins'],['figureheads','Figureheads']]]);
+    const stepMark=id=>{const st=steps[id];if(!st)return '';return st==='done'?'<span class="cc-step done"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="visually-hidden"> (done)</span></span>':st==='now'?'<span class="cc-step now">Now<span class="visually-hidden"> – current step</span></span>':'';};
+    const current=groups.flatMap(([g,tabs])=>tabs.map(t=>[g,...t])).find(t=>t[1]===commissionerTab)||['Every week','today','Today'];
+    const nav=`<nav class="cc-nav" id="cc-nav" aria-label="Control Centre sections">${groups.map(([g,tabs],gi)=>`<div class="cc-nav-group"><h3 class="cc-nav-heading" id="cc-nav-h${gi}">${esc(g)}</h3><ul aria-labelledby="cc-nav-h${gi}">${tabs.map(([id,label,n])=>`<li><button type="button" class="cc-nav-item${commissionerTab===id?' active':''}" data-admin-tab="${id}"${commissionerTab===id?' aria-current="page"':''}>${ccIcon(id)}<span class="cc-nav-label">${esc(label)}</span>${n?`<span class="cc-count ${id==='players'?'red':'amber'}">${n}<span class="visually-hidden"> ${countWord[id]||''}</span></span>`:stepMark(id)}</button></li>`).join('')}</ul></div>`).join('')}
+      <div class="cc-nav-foot"><div class="cc-account"><span class="cc-account-dot on" aria-hidden="true"></span><div><strong>Commissioner</strong><small>Signed in</small></div></div><button type="button" class="cc-logout" id="commissioner-logout">Log out</button></div></nav>`;
+    const picker=`<button type="button" class="cc-section-picker" id="cc-section-picker" aria-controls="cc-nav" aria-expanded="false"><span class="cc-picker-icon">${ccIcon(current[1])}</span><span class="cc-picker-text"><small>${esc(current[0])}</small><strong>${esc(current[2])}</strong></span><svg class="cc-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="visually-hidden"> – change section</span></button>`;
+    return {nav,picker,label:current[2]};
+  }
+  // Simple line icons for the Control Centre sections.
+  function ccIcon(id){
+    const p={
+      today:'<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><circle cx="12" cy="14.5" r="1.6" fill="currentColor" stroke="none"/>',
+      scores:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+      approvals:'<path d="M3.5 13.5l2.7-7.4A2 2 0 0 1 8.1 4.8h7.8a2 2 0 0 1 1.9 1.3l2.7 7.4V18a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 13.5h5l1.5 2.5h4l1.5-2.5h5"/>',
+      windows:'<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4"/>',
+      draft:'<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 5.5h1.5V9M4 9h3M4 15.5c0-.8.7-1.5 1.5-1.5S7 14.7 7 15.5c0 1.2-3 1.6-3 3.5h3"/>',
+      season:'<path d="M5 21V4M5 4h11l-1.8 4L16 12H5"/>',
+      finals:'<path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4.5v1.5A3.5 3.5 0 0 0 8 11M16 6h3.5v1.5A3.5 3.5 0 0 1 16 11M12 13v4M8.5 20.5h7M9.5 17h5v3.5h-5z"/>',
+      players:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.3a6.5 6.5 0 0 1 3.5 5.7"/>',
+      activity:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+      backups:'<ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"/><path d="M4.5 5.5v6c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-6M4.5 11.5v6c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-6"/>',
+      accounts:'<circle cx="8" cy="15" r="4"/><path d="M11 12l8.5-8.5M16.5 6.5l2.5 2.5M14.5 8.5l2 2"/>',
+      figureheads:'<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="2"/><path d="M20.5 16l-5-5L6 19.5"/>',
+      close:'<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3M12 14.5v2.5"/>'
+    }[id]||'<circle cx="12" cy="12" r="8"/>';
+    return `<svg class="cc-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
   }
 
   function teamOptions(selected=''){return D.teams.map(t=>`<option value="${t.key}" ${t.key===selected?'selected':''}>${esc(t.name)} (${esc(t.owner)})</option>`).join('');}
@@ -3477,6 +3528,7 @@
     if(commissionerTab==='today'){panel=todayPanelHtml();}
     else if(commissionerTab==='players'){panel=playersPanelHtml();}
     else if(commissionerTab==='activity'){panel=activityPanelHtml();}
+    else if(commissionerTab==='close'){panel=seasonClosePanelHtml();}
     else if(commissionerTab==='scores'){
       const stored=getSeasonSetup(),completedSetup=!stored?.active&&String(stored?.status||'').toUpperCase()==='COMPLETE'?stored:null,active=activeSeasonSetup();
       if(!active){
@@ -3585,12 +3637,19 @@
     } else {
       panel=`<div class="notice"><strong>Commissioner section unavailable.</strong> Choose another control-centre tab.</div>`;
     }
-    commissionerContent.innerHTML=`<div class="commissioner-body"><div class="commissioner-title-row is-compact"><div class="commissioner-title-actions"><span class="badge ${healthCache?.mfaEnrolled?'green':'neutral'}">${healthCache?.mfaEnrolled?'Two-step login on':'Signed in'}</span><button class="secondary-button commissioner-logout-button" id="commissioner-logout">Log out</button></div></div>${commissionerTabs()}<div class="admin-panel">${panel}</div></div>`;
-    commissionerContent.querySelector('.admin-tab-groups .tab-button.active')?.scrollIntoView?.({block:'nearest',inline:'center'});
+    const ccNav=commissionerTabs(),keepMainScroll=commissionerContent.querySelector('.cc-main')?.scrollTop||0,sameTab=commissionerContent.dataset.tab===commissionerTab;
+    commissionerContent.innerHTML=`<div class="commissioner-body cc-layout">${ccNav.picker}${ccNav.nav}<div class="cc-main" tabindex="0" role="region" aria-label="${esc(ccNav.label)}"><div class="admin-panel">${panel}</div></div></div>`;
+    commissionerContent.dataset.tab=commissionerTab;
+    const ccMain=commissionerContent.querySelector('.cc-main');if(ccMain)ccMain.scrollTop=sameTab?keepMainScroll:0;
+    {const layout=commissionerContent.querySelector('.cc-layout'),pick=commissionerContent.querySelector('#cc-section-picker');
+     const setOpen=open=>{layout.classList.toggle('nav-open',open);pick.setAttribute('aria-expanded',String(open));if(open)commissionerContent.querySelector('.cc-nav-item.active')?.focus();};
+     pick?.addEventListener('click',()=>setOpen(!layout.classList.contains('nav-open')));
+     layout?.addEventListener('keydown',e=>{if(e.key==='Escape'&&layout.classList.contains('nav-open')){e.preventDefault();e.stopPropagation();setOpen(false);pick.focus();}});}
     if(commissionerTab==='today')bindTodayPanel();
     if(commissionerTab==='players')bindPlayersPanel();
     if(commissionerTab==='activity')bindActivityPanel();
-    document.querySelectorAll('[data-admin-tab]').forEach(btn=>btn.addEventListener('click',async()=>{commissionerTab=btn.dataset.adminTab;if(commissionerTab==='accounts')await loadTeamAccounts();if(commissionerTab==='backups'){await Promise.all([syncBackups(),syncAudit()]);}if(commissionerTab==='activity'){activityState={...activityState,rows:[],done:false,error:false};}if(commissionerTab==='today'){healthCache=null;}renderCommissionerControls();commissionerContent.querySelector('.admin-panel')?.scrollIntoView?.({block:'nearest'});}));
+    if(commissionerTab==='close')bindSeasonClosePanel();
+    document.querySelectorAll('[data-admin-tab]').forEach(btn=>btn.addEventListener('click',async()=>{commissionerTab=btn.dataset.adminTab;if(commissionerTab==='accounts')await loadTeamAccounts();if(commissionerTab==='backups'){await Promise.all([syncBackups(),syncAudit()]);}if(commissionerTab==='activity'){activityState={...activityState,rows:[],done:false,error:false};}if(commissionerTab==='today'){healthCache=null;}renderCommissionerControls();}));
     document.getElementById('commissioner-logout')?.addEventListener('click',()=>{teamCredentialCache=[];clearCommissionerSession();healthCache=null;if(!teamLoggedIn())clearLeagueCache();dismissDialog(commissionerDialog);toast(`Commissioner logged out.${teamLoggedIn()?' Team Login remains active.':''}`);enforceAccessAfterLogout('Commissioner logged out. Log in to re-enter PEGS.');});
     document.querySelectorAll('[data-proposal-approve]').forEach(btn=>btn.addEventListener('click',()=>void approveProposal(btn.dataset.proposalApprove)));
     document.querySelectorAll('[data-proposal-reject]').forEach(btn=>btn.addEventListener('click',()=>void rejectProposal(btn.dataset.proposalReject)));
@@ -3923,7 +3982,7 @@
     if(!backendConfigured())throw new Error('The PEGS server is not configured.');
     const path='/rest/v1/rpc/'+name,options={method:'POST',body:JSON.stringify(args||{})};
     try{return mode==='commissioner'?await commissionerFetch(path,options):await backendFetch(path,options,true,mode);}
-    catch(e){const x=serverError(e);if(x.kind==='UPDATE_REQUIRED')showUpdateBanner(true);if(x.kind==='MFA_REQUIRED'&&mode==='commissioner')promptCommissionerMfa();throw e;}
+    catch(e){const x=serverError(e);if(x.kind==='UPDATE_REQUIRED')showUpdateBanner(true);throw e;}
   }
   const commissionerRpc=(name,args)=>callRpc(name,args,'commissioner');
 
@@ -4285,7 +4344,7 @@
   }
   // =====================================================================
   // PEGS v15 screens: notifications, the three-step review, Today,
-  // Players, Activity, the upgrade wizard, account settings and two-step login.
+  // Players, Activity, the upgrade wizard and account settings.
   // =====================================================================
   // Toasts, the update banner and Undo must stay usable above an open modal
   // (a modal dialog makes everything outside it inert), so they move into it.
@@ -4484,44 +4543,11 @@
     }).join('');
   }
 
-  // ---- Two-step login for the Commissioner (authenticator app) -----------------
   async function authApi(path,{method='GET',body=null,token=null}={}){
     const res=await fetch(CONFIG.supabaseUrl.replace(/\/$/,'')+'/auth/v1'+path,{method,headers:{apikey:CONFIG.supabaseAnonKey,Authorization:'Bearer '+(token||await commissionerAccessToken()),'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
     const text=await res.text();let data={};try{data=text?JSON.parse(text):{};}catch(_){data={msg:text};}
     if(!res.ok)throw new Error(data.msg||data.message||data.error_description||data.error||`HTTP ${res.status}`);
     return data;
-  }
-  async function mfaFactors(token){const u=await authApi('/user',{token});return (u.factors||[]).filter(f=>f.factor_type==='totp');}
-  async function mfaVerify(factorId,code,token){
-    const ch=await authApi(`/factors/${factorId}/challenge`,{method:'POST',body:{},token});
-    const data=await authApi(`/factors/${factorId}/verify`,{method:'POST',body:{challenge_id:ch.id,code:String(code).replace(/\s+/g,'')},token});
-    if(data.access_token){sessionStorage.setItem(COMM_BACKEND_TOKEN_KEY,data.access_token);if(data.refresh_token)sessionStorage.setItem(COMM_BACKEND_REFRESH_KEY,data.refresh_token);}
-    return data;
-  }
-  let mfaPromptOpen=false;
-  function promptCommissionerMfa(){
-    if(mfaPromptOpen)return;mfaPromptOpen=true;
-    const dlg=document.getElementById('review-dialog'),body=document.getElementById('review-content'),head=document.getElementById('review-title');
-    if(!dlg||!body){mfaPromptOpen=false;return;}
-    if(head)head.textContent='Two-step login';
-    body.innerHTML=`<div class="review-body"><p>Enter the 6-digit code from your authenticator app to continue as Commissioner.</p><div class="field-group"><label for="mfa-code">Code</label><input class="search-input mfa-code-input" id="mfa-code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" pattern="[0-9 ]*"></div><p class="review-error" role="alert"></p></div><div class="review-actions"><button class="secondary-button" data-review-close>Cancel</button><button class="primary-button" id="mfa-submit">Continue</button></div>`;
-    const input=body.querySelector('#mfa-code'),err=body.querySelector('.review-error');
-    const submit=async()=>{try{const factors=(await mfaFactors()).filter(f=>f.status==='verified');if(!factors.length)throw new Error('No authenticator is set up for this account.');await mfaVerify(factors[0].id,input.value);dismissDialog(dlg);toast('Two-step login confirmed.');await refreshCommissionerSession();updateSessionUI();renderCommissionerControls();}catch(e){err.textContent=e.message||'That code didn’t work. Try the newest code.';input.select();}};
-    body.querySelector('#mfa-submit').addEventListener('click',submit);input.addEventListener('keydown',e=>{if(e.key==='Enter')void submit();});
-    body.querySelector('[data-review-close]').addEventListener('click',()=>dismissDialog(dlg));
-    dlg.addEventListener('close',()=>{mfaPromptOpen=false;},{once:true});
-    if(!dlg.open)dlg.showModal();setTimeout(()=>input.focus(),30);
-  }
-  async function startMfaEnrolment(container){
-    container.innerHTML='<div class="review-loading">Preparing…</div>';
-    try{
-      for(const f of (await mfaFactors()).filter(f=>f.status!=='verified'))await authApi(`/factors/${f.id}`,{method:'DELETE'}).catch(()=>{});
-      const f=await authApi('/factors',{method:'POST',body:{factor_type:'totp',friendly_name:`PEGS Commissioner ${new Date().toISOString().slice(0,10)}`}});
-      container.innerHTML=`<ol class="mfa-steps"><li>Open an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password…)</li><li>Scan this code, or type the key below.</li><li>Enter the 6-digit code it shows.</li></ol><div class="mfa-enrol"><img class="mfa-qr" alt="QR code for your authenticator app" src="${esc(f.totp?.qr_code||'')}"><div><small>Key</small><code class="mfa-secret">${esc(f.totp?.secret||'')}</code></div></div><div class="field-group"><label for="mfa-enrol-code">6-digit code</label><input class="search-input mfa-code-input" id="mfa-enrol-code" inputmode="numeric" autocomplete="one-time-code" maxlength="8"></div><p class="review-error" role="alert"></p><div class="button-row"><button class="primary-button" id="mfa-enrol-confirm">Turn on two-step login</button></div>`;
-      const go=async()=>{const err=container.querySelector('.review-error');try{await mfaVerify(f.id,container.querySelector('#mfa-enrol-code').value);toast('Two-step login is on. You’ll be asked for a code each time you sign in as Commissioner.');healthCache=null;renderCommissionerControls();}catch(e){err.textContent=e.message||'That code didn’t work.';}};
-      container.querySelector('#mfa-enrol-confirm').addEventListener('click',go);
-      container.querySelector('#mfa-enrol-code').addEventListener('keydown',e=>{if(e.key==='Enter')void go();});
-    }catch(e){container.innerHTML=`<div class="notice danger">${esc(e.message||'Two-step login could not be started.')} In Supabase, check Authentication → Multi-Factor is enabled for TOTP.</div>`;}
   }
 
   // ---- League health ---------------------------------------------------------
@@ -4559,7 +4585,6 @@
       {ok:!old.length,warn:true,label:'Everyone is on the current version',detail:old.length?`${old.map(c=>c.teamKey?team(c.teamKey).owner:'Commissioner').join(', ')} last used an older version. They’ll be asked to reload.`:`${(h.clients||[]).length} device${(h.clients||[]).length===1?'':'s'} seen on ${latest}.`},
       {ok:backupAge<8,warn:true,label:'Recent restore point',detail:h.lastBackup?`Last saved ${relTime(h.lastBackup.at)} – ${h.lastBackup.label||h.lastBackup.reason}.`:'No restore point yet. Create one under Backups.'},
       {ok:(h.notifications?.failed||0)===0,warn:true,label:'Notifications are being delivered',detail:h.notifications?`${h.notifications.subscriptions} device${h.notifications.subscriptions===1?'':'s'} signed up for alerts${h.notifications.pending?` · ${h.notifications.pending} waiting`:''}${h.notifications.failed?` · ${h.notifications.failed} failed this week`:''}.`:''},
-      {ok:Boolean(h.mfaEnrolled),warn:true,label:'Two-step login is on',detail:h.mfaEnrolled?'':'Recommended: protects the Commissioner account if the password leaks.'},
       ...(h.publicFiles?[{ok:!h.publicFiles.length,warn:true,label:'League data is private',detail:h.publicFiles.length?`${h.publicFiles.join(' and ')} ${h.publicFiles.length===1?'is':'are'} still on the website, so anyone with the address can download ${h.publicFiles.length===1?'it':'them'}. Remove ${h.publicFiles.length===1?'it':'them'} from GitHub (install guide, step 6).`:''}]:[])
     ];
   }
@@ -4605,7 +4630,6 @@
       <div class="today-greeting"><span class="eyebrow">Today</span><h3>${greet}</h3><p>${esc(rosterCycleTargetSeason())} season · ${esc(rosterCyclePhaseTitle(rosterCycleState().phase))}</p></div>
       <article class="next-job ${job.tone?'tone-'+job.tone:''}"><span class="eyebrow">Next job</span><h3>${esc(job.title)}</h3><p>${esc(job.text)}</p><button class="primary-button next-job-button" data-today-action="${esc(job.action)}">${esc(job.button)}</button></article>
       ${backendConfigured()&&!v15Ready()?`<div id="upgrade-panel" class="upgrade-panel">${upgradePanelHtml()}</div>`:''}
-      ${h&&!h.mfaEnrolled?`<article class="today-card mfa-card"><div><span class="eyebrow">Security</span><h3>Turn on two-step login</h3><p>Ask for a code from your phone each time you sign in as Commissioner, so a leaked password isn’t enough.</p></div><div id="mfa-enrol-area"><button class="secondary-button" id="mfa-start">Set it up (2 minutes)</button></div></article>`:''}
       <div class="today-grid">
         <section class="today-card"><div class="section-title"><div><span class="eyebrow">League health</span><h3>${!h?'Checking…':checks.every(c=>c.ok)?'All good':checks.some(c=>!c.ok&&!c.warn)?'Needs attention':'Mostly good'}</h3></div><button class="secondary-button compact-button" id="health-refresh">Check again</button></div>${h?healthListHtml(checks):'<div class="review-loading">Checking the league…</div>'}</section>
         <section class="today-card"><span class="eyebrow">Season checklist</span><ol class="season-checklist">${list.map(s=>`<li class="${s.done?'done':s.current?'current':''}"><span class="check-icon" aria-hidden="true">${s.done?'✓':s.current?'●':''}</span>${esc(s.label)}</li>`).join('')}</ol></section>
@@ -4623,7 +4647,6 @@
       else if(a==='close-season')void closeSeasonFlow();
     });
     root.querySelector('#health-refresh')?.addEventListener('click',async e=>{e.currentTarget.disabled=true;await loadHealth(true).catch(err=>toast(serverError(err).message));renderCommissionerControls();});
-    root.querySelector('#mfa-start')?.addEventListener('click',()=>void startMfaEnrolment(root.querySelector('#mfa-enrol-area')));
     root.querySelector('#today-backup')?.addEventListener('click',async e=>{const btn=e.currentTarget;btn.disabled=true;try{const id=await createServerBackup('MANUAL',`Manual restore point · ${new Date().toLocaleDateString('en-AU')}`);toast(`Restore point #${id} saved.`);healthCache=null;await loadHealth(true);renderCommissionerControls();}catch(err){toast(serverError(err).message);btn.disabled=false;}});
     root.querySelector('#today-sync-scores')?.addEventListener('click',()=>void syncLiveProvider(true));
     root.querySelector('#today-settings')?.addEventListener('click',()=>void openAccountSettings('notifications'));
@@ -4948,6 +4971,53 @@
         }}:null};
       }
     });
+  }
+
+  // ---- Season lifecycle (Control Centre sidebar) -------------------------------
+  // Where each step of the season stands: 'done', 'now' or 'next'.
+  function seasonStepStates(){
+    const setup=getSeasonSetup(),active=activeSeasonSetup(),cycle=rosterCycleState(),ph=String(cycle.phase||''),target=Number(rosterCycleTargetSeason());
+    const out={season:'next',windows:'next',draft:'next',scores:'next',finals:'next',close:'next'};
+    const closed=!active&&String(setup?.status||'').toUpperCase()==='COMPLETE'&&Number(setup?.season)===target;
+    if(closed){for(const k of Object.keys(out))out[k]='done';return out;}
+    if(active){
+      const regular=Number(active.pegsRegularRounds||20),doneR=Number(active.completedThroughRound||0),f=finalsConfig(active),gfDone=Boolean(roundFinalized(f.grandFinalRound))&&doneR>=Number(f.grandFinalRound);
+      const midWin=['MIDSEASON_LIST_PENDING','MIDSEASON_WINDOW_OPEN'].includes(ph)&&Number(cycle.season)===Number(active.season),midDraft=ph==='MIDSEASON_DRAFT'&&Number(cycle.season)===Number(active.season);
+      out.season='done';out.windows=midWin?'now':'done';out.draft=midDraft?'now':'done';
+      if(gfDone){out.scores='done';out.finals='done';out.close='now';}
+      else if(doneR>=regular){out.scores='done';out.finals='now';}
+      else if(!midWin&&!midDraft)out.scores='now';
+      return out;
+    }
+    const pi=['PRESEASON_LIST_PENDING','PRESEASON_WINDOW_OPEN','PRESEASON_DRAFT','ROOKIE_DRAFT','ROSTERS_LOCKED'].indexOf(ph);
+    const saved=setup&&Number(setup.season)===target;
+    if(pi===0||pi===1){out.windows='now';if(saved)out.season='done';}
+    else if(pi===2||pi===3){out.windows='done';out.draft='now';if(saved)out.season='done';}
+    else if(pi===4){out.windows='done';out.draft='done';out.season='now';}
+    else out.season='now';
+    return out;
+  }
+  function seasonClosePanelHtml(){
+    const st=seasonStepStates(),active=activeSeasonSetup(),setup=getSeasonSetup(),season=active?Number(active.season):Number(rosterCycleTargetSeason());
+    if(st.close==='done'){
+      const y=Number(setup?.season||season);
+      return `<div class="admin-section-hero"><div><span class="eyebrow">Season close</span><h3>${y} season closed</h3><p>Round scores, finals and the premiership are kept in history.</p></div><span class="badge green">CLOSED</span></div>
+        <div class="season-close-card complete"><div class="season-close-icon">✓</div><div><span class="eyebrow">Next</span><h3>Set up ${y+1}</h3><p>Fixture, rounds and start date for next season.</p></div><button class="primary-button" id="cc-close-next">Go to Season setup</button></div>`;
+    }
+    if(st.close==='now'){
+      return `<div class="admin-section-hero"><div><span class="eyebrow">Season close</span><h3>Close the ${season} season</h3><p>The Grand Final is finalised. Closing the season records the premiership, keeps the final ladder and finals in history, and opens next season’s setup. You’ll see the checks and a preview before anything changes.</p></div><span class="badge amber">READY</span></div>
+        <div class="season-close-card"><div class="season-close-icon">🏆</div><div><span class="eyebrow">Final step of the season</span><h3>Close ${season}</h3><p>A restore point is saved first, and you can undo straight afterwards.</p></div><button class="primary-button" id="cc-close-run">Close the ${season} season…</button></div>`;
+    }
+    const f=active?finalsConfig(active):null,doneR=Number(active?.completedThroughRound||0);
+    return `<div class="admin-section-hero"><div><span class="eyebrow">Season close</span><h3>Not yet</h3><p>${active?`Closing the ${season} season becomes available once the Grand Final has been finalised.`:`The ${season} season hasn’t started yet. Closing it is the last step, after the Grand Final.`}</p></div><span class="badge neutral">LATER</span></div>
+      ${active?`<div class="admin-kpi-strip"><div><span>Season</span><strong>${season}</strong></div><div><span>Rounds finalised</span><strong>${doneR}</strong></div><div><span>Grand Final</span><strong>R${esc(f?.grandFinalRound||'—')}</strong></div><div><span>Still to go</span><strong>${Math.max(0,Number(f?.grandFinalRound||0)-doneR)} round${Math.max(0,Number(f?.grandFinalRound||0)-doneR)===1?'':'s'}</strong></div></div>`:''}
+      <div class="button-row" style="margin-top:16px"><button class="secondary-button" id="cc-close-rounds">${active?'Go to Rounds & scores':'Go to Season setup'}</button></div>`;
+  }
+  function bindSeasonClosePanel(){
+    const go=tab=>{commissionerTab=tab;renderCommissionerControls();};
+    commissionerContent.querySelector('#cc-close-next')?.addEventListener('click',()=>go('season'));
+    commissionerContent.querySelector('#cc-close-rounds')?.addEventListener('click',()=>go(activeSeasonSetup()?'scores':'season'));
+    commissionerContent.querySelector('#cc-close-run')?.addEventListener('click',()=>void closeCurrentSeason());
   }
 
   document.addEventListener('load',e=>{const img=e.target;if(!(img instanceof HTMLImageElement)||!img.dataset.playerPortrait)return;loadedPlayerPortraits.add(img.dataset.playerPortrait);failedPlayerPortraits.delete(img.dataset.playerPortrait);img.parentElement?.classList.add('photo-ready');},true);

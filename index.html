@@ -8,17 +8,20 @@
   <title>PEGS Supercoach Franchise</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="pegs-icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/pegs-icon-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="PEGS">
   <link rel="stylesheet" href="styles.css">
 </head>
-<body class="pegs-access-locked">
+<body class="pegs-access-locked pegs-booting">
   <div id="access-gate" class="access-gate" aria-labelledby="access-login-title">
-    <img class="access-gate-bg" src="assets/stadium-theatrical.webp" alt="" aria-hidden="true">
+    <img class="access-gate-bg" src="assets/stadium-theatrical.webp" alt="" aria-hidden="true" fetchpriority="high" decoding="async" width="1920" height="1080">
     <div class="access-gate-shade" aria-hidden="true"></div>
     <main class="access-gate-shell">
       <div class="access-hero-brand" aria-label="PEGS Supercoach Franchise">
         <div class="access-hero-logos">
-          <img class="access-hero-afl" src="assets/intro/afl-emblem.png" alt="AFL logo">
-          <img class="access-hero-pegs" src="assets/intro/pegs-crest.png" alt="PEGS emblem">
+          <img class="access-hero-afl" src="assets/intro/afl-emblem.webp" alt="AFL logo">
+          <img class="access-hero-pegs" src="assets/intro/pegs-crest.webp" alt="PEGS emblem">
         </div>
         <strong>Same teams.<br>Higher stakes.</strong>
       </div>
@@ -37,11 +40,11 @@
             </div>
             <div class="field-group">
               <label for="access-team-password">Password</label>
-              <input class="search-input access-password-input" id="access-team-password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="characters" placeholder="Enter password">
+              <input class="search-input access-password-input" id="access-team-password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" placeholder="Enter password">
             </div>
             <label class="access-remember-row" for="access-remember-password">
               <input id="access-remember-password" type="checkbox">
-              <span><strong>Remember password on this device</strong><small>Stored only in this browser. Avoid this option on a shared device.</small></span>
+              <span><strong>Keep me signed in on this device</strong><small>Your password is never stored. Leave this off on a shared device.</small></span>
             </label>
             <p id="access-login-status" class="access-login-status" role="status" aria-live="polite"></p>
             <button class="primary-button access-login-submit" id="access-login-submit" type="submit">Log in</button>
@@ -53,8 +56,8 @@
 
       <section id="access-auth-stage" class="access-auth-stage" aria-live="polite" aria-label="Authenticating your PEGS login">
         <div class="access-auth-logos" aria-hidden="true">
-          <img src="assets/intro/afl-emblem.png" alt="">
-          <img src="assets/intro/pegs-crest.png" alt="">
+          <img src="assets/intro/afl-emblem.webp" alt="">
+          <img src="assets/intro/pegs-crest.webp" alt="">
         </div>
         <h2>Authenticating…</h2>
         <div class="access-auth-spinner" aria-hidden="true"></div>
@@ -70,7 +73,7 @@
   </div>
 
   <div id="entry-transition" class="entry-transition" hidden aria-live="polite" aria-label="Entering PEGS Supercoach Franchise">
-    <img class="entry-transition-bg" src="assets/stadium-theatrical.webp" alt="" aria-hidden="true">
+    <img class="entry-transition-bg" src="assets/stadium-theatrical.webp" alt="" aria-hidden="true" decoding="async" width="1920" height="1080">
     <div class="entry-transition-shade" aria-hidden="true"></div>
     <div class="entry-blackout" aria-hidden="true"></div>
     <div class="entry-atmosphere entry-atmosphere--one" aria-hidden="true"></div>
@@ -85,9 +88,9 @@
       </div>
 
       <div class="entry-logo-lockup" aria-hidden="true">
-        <img class="entry-logo-afl" src="assets/intro/afl-emblem.png" alt="">
+        <img class="entry-logo-afl" src="assets/intro/afl-emblem.webp" alt="">
         <span class="entry-logo-divider"></span>
-        <img class="entry-logo-pegs" src="assets/intro/pegs-crest.png" alt="">
+        <img class="entry-logo-pegs" src="assets/intro/pegs-crest.webp" alt="">
       </div>
 
       <div class="entry-tagline-lockup" aria-hidden="true">
@@ -104,6 +107,7 @@
       <div class="entry-final-caption" aria-hidden="true">PEGS Supercoach Franchise</div>
       <span id="entry-animation-sentinel" class="entry-animation-sentinel" aria-hidden="true"></span>
     </div>
+    <p class="entry-skip-hint" aria-hidden="true">Tap to skip</p>
   </div>
 
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -111,9 +115,9 @@
 
   <header class="site-header">
     <div class="shell header-inner">
-      <a class="brand" href="#home" aria-label="PEGS home">
-        <span class="brand-crest" aria-hidden="true"><img src="assets/intro/pegs-crest.png" alt=""></span>
-        <span class="brand-copy"><strong>PEGS</strong><small>Supercoach Franchise</small></span>
+      <a class="brand" href="#home">
+        <span class="brand-crest" aria-hidden="true"><img src="assets/intro/pegs-crest.webp" alt="" decoding="async"></span>
+        <span class="brand-copy"><strong>PEGS</strong> <small>Supercoach Franchise</small></span>
       </a>
       <nav class="desktop-nav" aria-label="Primary">
         <button data-route="home">Home</button>
@@ -126,8 +130,10 @@
         <button data-route="history">History</button>
       </nav>
       <div class="header-actions">
+        <span id="save-status" class="save-status" role="status" aria-live="polite" hidden></span>
         <span class="season-pill"><span class="status-dot"></span><span id="season-pill-year">2026</span></span>
-        <button class="team-login-button" id="open-team-login" aria-label="Team login"><span id="team-session-avatar" class="team-session-avatar" aria-hidden="true">T</span><span class="team-session-copy"><small id="team-session-kicker">Franchise</small><strong id="team-login-label">Team Login</strong></span><span id="team-notification-dot" class="notification-dot" hidden></span></button>
+        <button class="team-login-button" id="open-team-login"><span id="team-session-avatar" class="team-session-avatar" aria-hidden="true">T</span><span class="team-session-copy"><small id="team-session-kicker">Franchise</small> <strong id="team-login-label">Team Login</strong></span> <span id="team-notification-dot" class="notification-dot" hidden></span></button>
+        <button class="icon-button bell-button" id="open-notifications" aria-label="Notifications" title="Notifications" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15Zm4 3.5a2 2 0 0 0 4 0"/></svg><span class="bell-count" hidden></span></button>
         <button class="icon-button" id="open-commissioner" aria-label="Commissioner login" title="Commissioner login">
           <span aria-hidden="true">C</span>
         </button>
@@ -169,8 +175,40 @@
     </form>
     <div id="commissioner-content"></div>
   </dialog>
+  <dialog id="review-dialog" class="commissioner-dialog review-dialog" aria-labelledby="review-title">
+    <form method="dialog" class="dialog-head">
+      <div>
+        <span class="eyebrow">Check · Preview · Confirm</span>
+        <h2 id="review-title">Review</h2>
+      </div>
+      <button class="icon-button" aria-label="Close">X</button>
+    </form>
+    <div id="review-content"></div>
+  </dialog>
+
+  <dialog id="notifications-dialog" class="commissioner-dialog notifications-dialog" aria-labelledby="notifications-title">
+    <form method="dialog" class="dialog-head">
+      <div>
+        <span class="eyebrow">PEGS</span>
+        <h2 id="notifications-title">Notifications</h2>
+      </div>
+      <button class="icon-button" aria-label="Close notifications">X</button>
+    </form>
+    <div id="notifications-content"></div>
+  </dialog>
+
+  <dialog id="settings-dialog" class="commissioner-dialog settings-dialog" aria-labelledby="settings-title">
+    <form method="dialog" class="dialog-head">
+      <div>
+        <span class="eyebrow">Your account</span>
+        <h2 id="settings-title">Settings</h2>
+      </div>
+      <button class="icon-button" aria-label="Close settings">X</button>
+    </form>
+    <div id="settings-content"></div>
+  </dialog>
+
   <script src="config.js"></script>
-  <script src="league-data.js"></script>
-  <script src="app.js"></script>
+  <script src="boot.js?v=15.0.0"></script>
 </body>
 </html>

@@ -2,7 +2,7 @@
 // App files: network first (so a reload always gets the newest version),
 // falling back to the saved copy when offline. Images: saved copy first.
 // League data and the PEGS server are never cached here.
-const VERSION = '15.0.7';
+const VERSION = '15.0.9';
 const CACHE = `pegs-app-${VERSION}`;
 const SHELL = ['./', './index.html', './styles.css', './boot.js', './app.js', './config.js', './vendor/pegs-xlsx.js', './manifest.webmanifest', './pegs-icon.svg', './assets/pegs-notify-192.png', './assets/stadium-theatrical.webp', './assets/intro/pegs-crest.webp', './assets/intro/afl-emblem.webp'];
 

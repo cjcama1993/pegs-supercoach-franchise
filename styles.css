@@ -1397,3 +1397,11 @@ li.bad{border-color:rgba(227,38,54,.45)!important}
 .draft-pass-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0 0}
 .draft-pass-row small{color:#9fb1c1;font-size:12.5px;flex:1 1 220px}
 .draft-pick.draft-pass .draft-player strong{color:#9fb1c1;font-style:italic}
+/* Draft pool: position filter and sort */
+.draft-pool-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:12px}
+.draft-pool-controls .field-group{margin:0}
+.draft-pool-note,.draft-pool-more{margin:10px 0 0;font-size:12.5px;line-height:1.4;color:#9fb1c1}
+.draft-pool-more{text-align:center}
+@media (max-width:520px){.draft-pool-controls{grid-template-columns:1fr}}
+/* Commissioner: season averages and late list additions */
+.season-averages-card,.late-additions-card{margin-top:16px}

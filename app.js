@@ -2777,14 +2777,14 @@
     const sorters={'avg-desc':(a,b)=>avg(b)-avg(a)||price(b)-price(a),'avg-asc':(a,b)=>(avg(a)<0?1e9:avg(a))-(avg(b)<0?1e9:avg(b)),'price-desc':(a,b)=>price(b)-price(a),'price-asc':(a,b)=>price(a)-price(b),'name':(a,b)=>String(a.player).localeCompare(String(b.player))};
     return rows.sort(sorters[draftSort]||sorters['avg-desc']);
   }
-  function availablePlayers(){return availablePlayersAll().slice(0,200);}
+  function availablePlayers(){return availablePlayersAll();}
   function draftPoolOptionHtml(p,active=getDraftState().active){
     const a=p._avg||draftAverageFor(p),label=draftAverageSeason();
     return `<button class="player-option ${draftSelection===p.player?'selected':''}" data-action="select-draft-player" data-player="${esc(p.player)}"><span><strong>${esc(p.player)}</strong><small>${esc(p.position)} · ${esc(p.club)} · ${a.avg==null?`no ${label} avg`:`${label} avg ${a.avg.toFixed(1)}${a.games!=null?` (${a.games} games)`:''}`}</small></span><span class="money"><strong>${money(p.price||p.startPrice)}</strong><small>${active?'frozen':'price'}</small></span></button>`;
   }
   function draftPoolListHtml(){
-    const all=availablePlayersAll(),rows=all.slice(0,200);
-    return `${rows.map(p=>draftPoolOptionHtml(p)).join('')||'<div class="empty">No available players match.</div>'}${all.length>rows.length?`<p class="draft-pool-more">Showing ${rows.length} of ${all.length}. Search or filter to narrow the list.</p>`:''}`;
+    const rows=availablePlayersAll();
+    return `${rows.length?`<p class="draft-pool-more" aria-live="polite">${rows.length} available player${rows.length===1?'':'s'}</p>`:''}${rows.map(p=>draftPoolOptionHtml(p)).join('')||'<div class="empty">No available players match.</div>'}`;
   }
   function draftPoolControlsHtml(){
     const o=draftPositionOptions(),label=draftAverageSeason(),t=draftTerms(),savedMissing=t.type!=='Mid-Season'&&!getSeasonAverages()[String(label)];

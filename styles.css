@@ -1414,3 +1414,23 @@ li.bad{border-color:rgba(227,38,54,.45)!important}
 .draft-pos-chip:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
 .draft-pool-controls{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}
 @media (max-width:720px){.draft-pool-controls{grid-template-columns:1fr}}
+/* Restore review: now vs after the restore */
+.restore-diff{width:100%;border-collapse:collapse;margin:12px 0 14px;font-size:13.5px}
+.restore-diff th,.restore-diff td{padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.07);text-align:left;vertical-align:top}
+.restore-diff thead th{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#9fb1c1}
+.restore-diff tbody th{color:#c9d6e2;font-weight:800;width:30%}
+.restore-diff td small{display:block;margin-top:3px;color:#f5c451;font-size:12px}
+.diff-list ul{margin:6px 0 0;padding-left:18px}
+.diff-list ul li{font-size:12.5px;color:#c9d6e2}
+/* v15.0.12: one swap, several players */
+.interchange-request-grid.swap-multi{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:14px;align-items:start}
+.swap-in-list{margin:0;padding:12px 14px;border:1px solid #29465e;border-radius:12px;background:#0d1e2d;display:grid;gap:8px;min-width:0}
+.swap-in-list legend{padding:0 6px;font-size:11px;color:#9fb1c1;font-weight:800}
+.swap-in-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:9px;background:#122537}
+.swap-in-pick{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:750;color:#e4edf4;cursor:pointer;min-height:32px}
+.swap-in-pick input{width:18px;height:18px;accent-color:#f3b64c;flex:0 0 auto}
+.swap-in-pos-label .select{min-width:92px;padding-block:6px}
+.swap-in-pos-label .select:disabled{opacity:.45}
+.swap-out-list{display:grid;gap:10px;min-width:0}
+.swap-problems{margin:6px 0 0;padding-left:18px;display:grid;gap:3px}
+@media (max-width:780px){.interchange-request-grid.swap-multi{grid-template-columns:1fr}}

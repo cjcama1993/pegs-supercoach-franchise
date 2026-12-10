@@ -385,12 +385,22 @@
     if(finalizedBefore.length)return Math.max(...finalizedBefore)+1;
     return nextUnfinalizedScoringRound();
   }
+  function swapLegs(a){
+    const ins=Array.isArray(a?.playersIn)&&a.playersIn.length?a.playersIn.map(x=>typeof x==='string'?{player:x,position:''}:{player:x?.player||'',position:x?.position||''}):(a?.playerIn?[{player:a.playerIn,position:a.playerInPosition||''}]:[]);
+    const outs=Array.isArray(a?.playersOut)&&a.playersOut.length?a.playersOut.map(x=>typeof x==='string'?x:(x?.player||'')):(a?.playerOut?[a.playerOut]:[]);
+    return {ins,outs};
+  }
+  function applySwapLegs(rows,a){
+    const {ins,outs}=swapLegs(a);
+    for(const leg of ins){const rec=rows.find(p=>p.player===leg.player);if(rec){rec.status='Field';if(leg.position)rec.position=String(leg.position).toUpperCase();}}
+    for(const name of outs){const rec=rows.find(p=>p.player===name);if(rec)rec.status='Interchange';}
+  }
   function applyScoringAction(rosters,a){
     if(a.type==='Trade'){
       for(const move of a.moves||[]){const from=rosters[move.from]||[],idx=from.findIndex(p=>p.player===move.player);if(idx>=0){const [rec]=from.splice(idx,1);(rosters[move.to]||(rosters[move.to]=[])).push(rec);}}
       for(const [teamKey,names] of Object.entries(a.conditionalDelists||{})){const remove=new Set((names||[]).filter(Boolean));if(remove.size)rosters[teamKey]=(rosters[teamKey]||[]).filter(p=>!remove.has(p.player));}
     }else if(a.type==='Rookie swap'){
-      const rows=rosters[a.team]||[],pin=rows.find(p=>p.player===a.playerIn),pout=rows.find(p=>p.player===a.playerOut);if(pin){pin.status='Field';if(a.playerInPosition)pin.position=String(a.playerInPosition).toUpperCase();}if(pout)pout.status='Interchange';
+      applySwapLegs(rosters[a.team]||[],a);
     }else if(a.type==='Rookie elevation'&&a.team&&a.player){
       const rows=rosters[a.team]||[],rec=rows.find(p=>p.player===a.player);if(rec){rec.contract='Main';rec.salary=Number(a.newSalary||rec.salary||0);rec.position=String(a.newPosition||rec.position||'').toUpperCase();if(a.contractEnd)rec.contractEnd=Number(a.contractEnd);if(a.listStatus)rec.status=String(a.listStatus);}
     }else if(a.type==='Delisted'&&a.team){
@@ -1801,6 +1811,40 @@
     if(backendConfigured()&&commissionerLoggedIn())await syncCompletedSeasonRecoveryState();
     const snapshot=currentLocalRecoverySnapshot();await writeArchiveWorkbook(snapshot,`PEGS-League-Archive-${currentSeason()}-${new Date().toISOString().slice(0,10)}.xlsx`);return null;
   }
+  const CYCLE_LABELS={PRESEASON_LIST_PENDING:'Waiting for the SuperCoach list',PRESEASON_WINDOW_OPEN:'Pre-Season window open',PRESEASON_DRAFT:'Pre-Season Draft',ROOKIE_DRAFT:'Rookie Draft',ROSTERS_LOCKED:'Lists locked (season)',MIDSEASON_LIST_PENDING:'Waiting for the mid-season SuperCoach list',MIDSEASON_WINDOW_OPEN:'Mid-season window open',MIDSEASON_DRAFT:'Mid-Season Draft',POST_MIDSEASON_LOCKED:'Lists locked (after mid-season)',FINALS:'Finals'};
+  const SETTING_LABELS={season_setup:'Season setup',proposal_windows:'Roster windows',draft_state:'Draft',player_master:'SuperCoach player list',scoring_snapshots:'Scoring snapshots',figurehead_overrides:'Figurehead choices',transaction_reversals:'Undone moves',opening_bank:'Opening Round banking'};
+  function restoreDiffHtml(d,when){
+    const season=x=>{if(!x||x.season==null)return 'no season set up';const s=Number(x.season),done=Number(x.completedThroughRound||0);return x.active?`${s} season under way${done?` (${done} round${done===1?'':'s'} finalised)`:''}`:String(x.status||'').toUpperCase()==='COMPLETE'?`${s} season closed`:`${s} season being set up`;};
+    const list=x=>x?`${x.season} ${x.phase} list${x.confirmed?' (confirmed)':' (not yet confirmed)'}`:'none';
+    const draft=x=>x?.type?`${x.season||''} ${x.type}${x.active?' (in progress)':' (finished)'}`.trim():'none';
+    const cyc=x=>x?.phase?`${CYCLE_LABELS[x.phase]||x.phase}${x.season?` · ${x.season}`:''}`:'not set';
+    const row=(label,now,then,note='')=>now===then?'':`<tr><th scope="row">${esc(label)}</th><td>${esc(now)}</td><td>${esc(then)}${note?`<small>${esc(note)}</small>`:''}</td></tr>`;
+    const rounds=r=>(r||[]).map(x=>`${x.season} R${x.round}`).join(', ');
+    const rowsHtml=[
+      row('Season',season(d.seasonNow),season(d.seasonThen)),
+      row('AFL fixture',d.seasonNow?.fixtureVerified?'Confirmed':'Not confirmed',d.seasonThen?.fixtureVerified?'Confirmed':'Not confirmed',!d.seasonThen?.fixtureVerified&&d.seasonNow?.fixtureVerified?'You’d retrieve and confirm it again.':''),
+      row('Roster window',cyc(d.cycleNow),cyc(d.cycleThen)),
+      row('SuperCoach player list',list(d.listNow),list(d.listThen),d.listNow&&!d.listThen?'You’d capture it again.':''),
+      row('Draft',draft(d.draftNow),draft(d.draftThen))
+    ].join('');
+    const moves=Number(d.movesAfter||0),more=moves-(d.movesAfterList||[]).length;
+    const undone=[
+      moves?`<li class="remove"><strong>${moves} move${moves===1?'':'s'}</strong> made since then ${moves===1?'is':'are'} undone${(d.movesAfterList||[]).length?`:<ul>${d.movesAfterList.map(m=>`<li>${esc(m.detail||m.type)}${m.at?` <small>(${esc(fmtDate(m.at))})</small>`:''}</li>`).join('')}${more>0?`<li>…and ${more} more</li>`:''}</ul>`:''}</li>`:'',
+      (d.roundsAfter||[]).length?`<li class="remove"><strong>Round results</strong> finalised since then are undone: ${esc(rounds(d.roundsAfter))}</li>`:'',
+      Number(d.requestsAfter||0)?`<li class="remove"><strong>${d.requestsAfter} coach request${d.requestsAfter===1?'':'s'}</strong> made since then ${d.requestsAfter===1?'is':'are'} removed</li>`:'',
+      (d.poolsRemoved||[]).length?`<li class="remove"><strong>${d.poolsRemoved.length} draft pool${d.poolsRemoved.length===1?'':'s'}</strong> built since then ${d.poolsRemoved.length===1?'is':'are'} removed (${esc(d.poolsRemoved.map(p=>`${p.season} ${p.phase}`).join(', '))})</li>`:'',
+      Number(d.movesBack||0)?`<li class="add"><strong>${d.movesBack} move${d.movesBack===1?'':'s'}</strong> undone since then come back</li>`:'',
+      (d.roundsBack||[]).length?`<li class="add"><strong>Round results</strong> come back: ${esc(rounds(d.roundsBack))}</li>`:'',
+      Number(d.requestsBack||0)?`<li class="add"><strong>${d.requestsBack} request${d.requestsBack===1?'':'s'}</strong> come back</li>`:''
+    ].filter(Boolean).join('');
+    const other=(d.settingsChanged||[]).filter(k=>!['season_setup','proposal_windows','draft_state','player_master'].includes(k)).map(k=>SETTING_LABELS[k]||k);
+    const nothing=!rowsHtml&&!undone&&!other.length;
+    return `${nothing?`<p>Nothing has changed since <strong>${esc(when)}</strong>; restoring would leave the league as it is.</p>`:`<p>The league goes back to <strong>${esc(when)}</strong>.</p>`}
+      ${rowsHtml?`<table class="restore-diff"><thead><tr><th scope="col"></th><th scope="col">Now</th><th scope="col">After the restore</th></tr></thead><tbody>${rowsHtml}</tbody></table>`:''}
+      ${undone?`<ul class="diff-list">${undone}</ul>`:''}
+      ${other.length?`<p class="settings-help">Also returns to how it was: ${esc(other.join(', '))}.</p>`:''}
+      <p class="settings-help"><strong>Kept as they are:</strong> team logins, notifications already sent, the activity log, published league files${d.averagesKept?', and saved SuperCoach season averages':''}.${Number(d.schemaVersion)<15?' This restore point was made before v15; PEGS converts it as it restores.':''}</p>`;
+  }
   async function restoreServerBackup(id){
     if(!commissionerLoggedIn())throw new Error('Commissioner login required.');
     const rec=backupCache.find(x=>String(x.id)===String(id)),when=rec?.created_at?fmtDate(rec.created_at):`#${id}`,label=rec?.label||'this restore point';
@@ -1809,7 +1853,7 @@
       title:`Restore ${label}`,
       intro:`Puts the whole league back exactly as it was at ${when}: lists, history, results, draft and settings. Team passwords are not affected.`,
       checks:async()=>[{ok:Boolean(await getBackupSnapshot(id).then(()=>true).catch(()=>false)),label:'The restore point can be read'},{ok:!pendingSaves.size,label:'No unsaved changes on this screen',detail:pendingSaves.size?'Wait for “Saved” first.':''}],
-      preview:async()=>`<p>Everything changed after <strong>${esc(when)}</strong> is set aside. A safety copy of the league as it is now is saved first, so this can be undone.</p>`,
+      preview:async()=>restoreDiffHtml(await commissionerRpc('pegs_backup_diff',{p_backup_id:Number(id)}),when),
       confirmLabel:'Restore',
       confirmNote:'A safety copy of the current league is saved first. You can undo the restore straight afterwards.',
       run:async()=>{
@@ -1857,7 +1901,7 @@
       for(const move of a.moves||[]){const from=out[move.from]||[];const idx=from.findIndex(p=>p.player===move.player);if(idx>=0){const [rec]=from.splice(idx,1);(out[move.to]||(out[move.to]=[])).push(rec);}}
       for(const [teamKey,names] of Object.entries(a.conditionalDelists||{})){const remove=new Set((names||[]).filter(Boolean));if(remove.size)out[teamKey]=(out[teamKey]||[]).filter(p=>!remove.has(p.player));}
     } else if(a.type==='Rookie swap'){
-      const rows=out[a.team]||[]; const pin=rows.find(p=>p.player===a.playerIn); const pout=rows.find(p=>p.player===a.playerOut); if(pin){pin.status='Field';if(a.playerInPosition)pin.position=String(a.playerInPosition).toUpperCase();} if(pout) pout.status='Interchange';
+      applySwapLegs(out[a.team]||[],a);
     } else if(a.type==='List reset' && a.team){
       const rows=out[a.team]||[],toField=new Set(a.toField||[]),toInterchange=new Set(a.toInterchange||[]);for(const rec of rows){if(toField.has(rec.player))rec.status='Field';else if(toInterchange.has(rec.player))rec.status='Interchange';}
     } else if(a.type==='Rookie elevation' && a.team && a.player){
@@ -2498,7 +2542,10 @@
 
   function interchangeRequestPanel(teamKey){
     if(!teamLoggedIn()||String(teamKey)!==loggedTeamKey())return '';
-    return `<section class="card card-pad team-interchange-request"><div class="section-title"><div><span class="eyebrow">Roster management</span><h2>Interchange Request</h2></div><span class="badge neutral">Commissioner approval</span></div><p class="muted-copy">Move one Interchange player onto the Field and one Field player to Interchange. Contracts and salaries stay unchanged. Dual-position players nominate the PEGS position used when entering the Field.</p><input type="hidden" id="proposal-swap-team" value="${esc(teamKey)}"><div class="form-grid interchange-request-grid"><div class="field-group"><label for="proposal-swap-in">Interchange → Field</label><select class="select" id="proposal-swap-in">${playerOptions(teamKey,'Interchange','Select interchange player')}</select></div><div class="field-group"><label for="proposal-swap-out">Field → Interchange</label><select class="select" id="proposal-swap-out">${playerOptions(teamKey,'Field','Select field player')}</select></div><div class="field-group" id="proposal-swap-position-group" style="display:none"><label for="proposal-swap-position">PEGS Field position</label><select class="select" id="proposal-swap-position"></select><small class="field-help">For a dual-position player, choose the fixed PEGS position used on the Field.</small></div></div><div id="proposal-swap-validation" style="margin-top:14px"></div><div class="button-row"><button class="primary-button" id="submit-swap-proposal" disabled>Submit Interchange Request</button></div></section>`;
+    const rows=effectiveRosters()[teamKey]||[],bench=rows.filter(p=>p.status==='Interchange').sort((a,b)=>a.player.localeCompare(b.player));
+    const inRows=bench.length?bench.map((p,i)=>{const choices=positionChoices(p.position);return `<div class="swap-in-row"><label class="swap-in-pick"><input type="checkbox" class="swap-in-check" id="proposal-swap-in-${i}" value="${esc(p.player)}"> <span>${esc(p.player)} · ${esc(p.position)} · ${money(p.salary)}</span></label>${choices.length>1?`<label class="swap-in-pos-label" for="proposal-swap-pos-${i}"><span class="visually-hidden">Field position for ${esc(p.player)}</span><select class="select swap-in-pos" id="proposal-swap-pos-${i}" data-player="${esc(p.player)}" disabled>${choices.map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join('')}</select></label>`:''}</div>`;}).join(''):'<div class="empty">No players are on the Interchange.</div>';
+    const outSlots=[1,2,3].map(i=>`<div class="field-group"><label for="proposal-swap-out-${i}">Field → Interchange${i>1?` ${i} (optional)`:''}</label><select class="select proposal-swap-out" id="proposal-swap-out-${i}">${playerOptions(teamKey,'Field',i>1?'No player':'Select field player')}</select></div>`).join('');
+    return `<section class="card card-pad team-interchange-request"><div class="section-title"><div><span class="eyebrow">Roster management</span><h2>Interchange Request</h2></div><span class="badge neutral">Commissioner approval</span></div><p class="muted-copy">One swap can move several players and counts as one of your ${D.rules.maxSwaps} swaps this season. Send at least one Field player to the Interchange and bring one or more Interchange players onto the Field. Each player coming on needs an open Field spot in his position, and the Field salary cap must still be met. Contracts and salaries stay unchanged.</p><input type="hidden" id="proposal-swap-team" value="${esc(teamKey)}"><div class="interchange-request-grid swap-multi"><fieldset class="swap-in-list"><legend>Interchange → Field</legend>${inRows}${bench.some(p=>positionChoices(p.position).length>1)?'<small class="field-help">Dual-position players: choose the PEGS position used on the Field.</small>':''}</fieldset><div class="swap-out-list">${outSlots}</div></div><div id="proposal-swap-validation" style="margin-top:14px"></div><div class="button-row"><button class="primary-button" id="submit-swap-proposal" disabled>Submit Interchange Request</button></div></section>`;
   }
 
   function swapSeason(){return Number(rosterCycleState()?.season||currentSeason());}
@@ -2506,15 +2553,62 @@
     const mine=x=>x.type==='Rookie swap'&&String(x.team||'').toUpperCase()===String(teamKey||'').toUpperCase()&&actionSeason(x)===Number(season);
     return visibleLegacyTransactions().filter(mine).length+getCommissionerActions().filter(x=>x.status==='CONFIRMED'&&mine(x)).length;
   }
+  function swapActionFor(teamKey,ins,outs){
+    ins=(ins||[]).filter(x=>x&&x.player).map(x=>({player:x.player,position:String(x.position||'').toUpperCase()}));outs=[...new Set((outs||[]).filter(Boolean))];
+    return {type:'Rookie swap',status:'CONFIRMED',team:teamKey,playersIn:ins,playersOut:outs,playerIn:ins[0]?.player||'',playerInPosition:ins[0]?.position||'',playerOut:outs[0]||'',detail:`${ins.map(x=>`${x.player} → Field (${x.position})`).join('; ')}; ${outs.map(n=>`${n} → Interchange`).join('; ')}`};
+  }
+  function swapPayloadLegs(x){return swapLegs({playersIn:x?.playersIn,playersOut:x?.playersOut,playerIn:x?.playerIn,playerInPosition:x?.fieldPosition,playerOut:x?.playerOut});}
+  // Why a swap can't go ahead, in plain words ('' when it can).
+  function swapProblems(teamKey,ins,outs,before=effectiveRosters()){
+    const rows=before[teamKey]||[],problems=[];
+    if(!ins.length)problems.push('Choose at least one Interchange player to come onto the Field.');
+    if(!outs.length)problems.push('Choose at least one Field player to go to the Interchange.');
+    for(const leg of ins){const rec=rows.find(p=>p.player===leg.player);if(!rec||rec.status!=='Interchange')problems.push(`${leg.player} is not on the Interchange.`);else if(!positionChoices(rec.position).includes(String(leg.position||'').toUpperCase()))problems.push(`Choose a valid Field position for ${leg.player}.`);}
+    for(const name of outs){const rec=rows.find(p=>p.player===name);if(!rec||rec.status!=='Field')problems.push(`${name} is not on the Field.`);}
+    if(problems.length)return problems;
+    const after=effectiveRosters(swapActionFor(teamKey,ins,outs))[teamKey]||[],x=rosterSummary(after);
+    for(const [pos,max] of Object.entries(D.rules.positionMax)){if((x.counts[pos]||0)>max)problems.push(`No open ${pos} spot: the Field would have ${x.counts[pos]} ${pos} players (limit ${max}).`);}
+    if(x.caps.field>D.rules.fieldCap)problems.push(`The Field salary would be ${money(x.caps.field)}, over the ${money(D.rules.fieldCap)} cap.`);
+    if(x.counts.field>D.rules.maxFieldPlayers)problems.push(`The Field would have ${x.counts.field} players (limit ${D.rules.maxFieldPlayers}).`);
+    if((x.counts.interchange||0)>3)problems.push(`The Interchange would have ${x.counts.interchange} players (limit 3).`);
+    if(!problems.length&&!rosterIsLegal(after))problems.push('The resulting roster breaks a salary, list or Field-position rule.');
+    return problems;
+  }
   function bindInterchangeRequest(teamKey){
-    const si=document.getElementById('proposal-swap-in'),so=document.getElementById('proposal-swap-out'),sp=document.getElementById('proposal-swap-position'),spg=document.getElementById('proposal-swap-position-group'),sv=document.getElementById('proposal-swap-validation'),submitSwap=document.getElementById('submit-swap-proposal');
-    if(!si||!so||!sp||!spg||!sv||!submitSwap)return;
-    const usedCount=k=>swapsUsed(k);
-    const swapIncoming=()=>((effectiveRosters()[teamKey]||[]).find(p=>p.player===si.value)||null);
-    const validateSwap=()=>{const rec=swapIncoming(),choices=positionChoices(rec?.position||''),fieldPosition=String(sp?.value||choices[0]||'').toUpperCase(),before=effectiveRosters(),action={type:'Rookie swap',status:'CONFIRMED',team:teamKey,playerIn:si.value,playerOut:so.value,playerInPosition:fieldPosition},after=effectiveRosters(action),validPosition=Boolean(rec&&choices.includes(fieldPosition)),outRec=(before[teamKey]||[]).find(p=>p.player===so.value),likeForLike=Boolean(outRec&&String(outRec.position||'').toUpperCase()===fieldPosition),ok=Boolean(si.value&&so.value)&&validPosition&&likeForLike&&usedCount(teamKey)<D.rules.maxSwaps&&rosterIsLegal(after[teamKey]||[]);sv.innerHTML=(si.value&&so.value?rosterImpactTeamHtml(teamKey,before[teamKey]||[],after[teamKey]||[],'After proposed interchange request'):'<div class="notice">Select the Interchange player coming in and the Field player going out.</div>')+`${si.value&&so.value&&outRec&&!likeForLike?`<div class="notice danger"><strong>Swaps are like-for-like.</strong> ${esc(outRec.player)} plays ${esc(outRec.position)}, so the incoming rookie must take a ${esc(outRec.position)} spot${choices.length?` (${esc(rec?.player||'this rookie')} can play ${esc(choices.join('/'))})`:''}.</div>`:''}<div class="notice"><strong>Swaps used in ${swapSeason()}:</strong> ${usedCount(teamKey)} / ${D.rules.maxSwaps}.${choices.length>1?` <strong>${esc(rec.player)}</strong> is dual-position; ${esc(fieldPosition||'choose a position')} will be used on the Field.`:''}</div>`+(!ok&&si.value&&so.value?'<div class="notice danger">This request is blocked until the resulting roster passes every salary, list and Field-position rule.</div>':'');submitSwap.disabled=!ok;return ok;};
-    const refreshSwapPosition=()=>{const rec=swapIncoming(),choices=positionChoices(rec?.position||'');sp.innerHTML=choices.map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join('');sp.disabled=!choices.length;spg.style.display=choices.length>1?'block':'none';if(choices.length){const out=(effectiveRosters()[teamKey]||[]).find(p=>p.player===so.value),want=String(out?.position||'').toUpperCase();sp.value=choices.includes(want)?want:choices[0];}validateSwap();};
-    si.addEventListener('change',refreshSwapPosition);so.addEventListener('change',refreshSwapPosition);sp.addEventListener('change',validateSwap);refreshSwapPosition();
-    submitSwap.addEventListener('click',async()=>{if(!validateSwap())return;try{await submitProposal({type:'SWAP',phase:'In-Season',proposerTeam:teamKey,payload:{playerIn:si.value,playerOut:so.value,fieldPosition:String(sp.value||'').toUpperCase()}});toast('Interchange Request sent to the Commissioner.');renderTeamDetail(teamKey,true);}catch(e){toast(e.message||'Could not submit the Interchange Request.');}});
+    const panel=document.querySelector('.team-interchange-request'),sv=document.getElementById('proposal-swap-validation'),submitSwap=document.getElementById('submit-swap-proposal');
+    if(!panel||!sv||!submitSwap)return;
+    const checks=[...panel.querySelectorAll('.swap-in-check')],outSel=[...panel.querySelectorAll('.proposal-swap-out')];
+    const posFor=name=>panel.querySelector(`.swap-in-pos[data-player="${CSS.escape(name)}"]`);
+    const recFor=name=>(effectiveRosters()[teamKey]||[]).find(p=>p.player===name);
+    const picked=()=>{
+      const outs=[...new Set(outSel.map(s=>s.value).filter(Boolean))];
+      const ins=checks.filter(c=>c.checked).map(c=>{const sel=posFor(c.value),choices=positionChoices(recFor(c.value)?.position||'');return {player:c.value,position:String(sel?.value||choices[0]||'').toUpperCase()};});
+      return {ins,outs};
+    };
+    // A dual-position player coming on starts in a position that still has a spot.
+    const suggestPositions=()=>{
+      const rows=effectiveRosters()[teamKey]||[],{outs}=picked(),taken={};
+      for(const p of rows)if(p.status==='Field'&&!outs.includes(p.player)){const k=String(p.position||'').toUpperCase();taken[k]=(taken[k]||0)+1;}
+      for(const c of checks){const sel=posFor(c.value);if(sel){sel.disabled=!c.checked;}if(!c.checked)continue;const choices=positionChoices(recFor(c.value)?.position||'');let pos=sel?.dataset.chosen?sel.value:'';if(!pos)pos=choices.find(q=>(taken[q]||0)<(D.rules.positionMax[q]||0))||choices[0]||'';if(sel&&!sel.dataset.chosen)sel.value=pos;taken[pos]=(taken[pos]||0)+1;}
+    };
+    const validateSwap=()=>{
+      const {ins,outs}=picked(),before=effectiveRosters(),used=swapsUsed(teamKey),dup=outSel.map(s=>s.value).filter(Boolean).length!==outs.length;
+      const touched=ins.length||outs.length,problems=touched?swapProblems(teamKey,ins,outs,before):[];
+      if(dup)problems.push('The same Field player is chosen twice.');
+      if(used>=D.rules.maxSwaps)problems.push(`All ${D.rules.maxSwaps} swaps for ${swapSeason()} have been used.`);
+      const ok=Boolean(ins.length&&outs.length)&&!problems.length;
+      const after=ins.length&&outs.length?effectiveRosters(swapActionFor(teamKey,ins,outs)):null;
+      sv.innerHTML=(after?rosterImpactTeamHtml(teamKey,before[teamKey]||[],after[teamKey]||[],'After proposed interchange request'):'<div class="notice">Tick the Interchange player(s) coming on and choose the Field player(s) going off.</div>')
+        +`<div class="notice"><strong>Swaps used in ${swapSeason()}:</strong> ${used} / ${D.rules.maxSwaps}. This request counts as one swap${ins.length+outs.length>2?` (${ins.length} on, ${outs.length} off)`:''}.</div>`
+        +(touched&&problems.length?`<div class="notice danger"><strong>This request is blocked.</strong><ul class="swap-problems">${problems.map(p=>`<li>${esc(p)}</li>`).join('')}</ul></div>`:'');
+      submitSwap.disabled=!ok;return ok;
+    };
+    const refresh=()=>{suggestPositions();validateSwap();};
+    for(const c of checks)c.addEventListener('change',refresh);
+    for(const s of outSel)s.addEventListener('change',refresh);
+    for(const sel of panel.querySelectorAll('.swap-in-pos'))sel.addEventListener('change',()=>{sel.dataset.chosen='1';validateSwap();});
+    refresh();
+    submitSwap.addEventListener('click',async()=>{if(!validateSwap())return;const {ins,outs}=picked();try{await submitProposal({type:'SWAP',phase:'In-Season',proposerTeam:teamKey,payload:{playersIn:ins,playersOut:outs,playerIn:ins[0].player,fieldPosition:ins[0].position,playerOut:outs[0]}});toast('Interchange Request sent to the Commissioner.');renderTeamDetail(teamKey,true);}catch(e){toast(e.message||'Could not submit the Interchange Request.');}});
   }
 
   function plannerProposalInvolvesTeam(p,teamKey){
@@ -2976,7 +3070,7 @@
   function transactionRecords(){return [...getCommissionerActions().filter(x=>x.status==='CONFIRMED').map(modernTransactionRecord),...visibleLegacyTransactions().map(legacyTransactionRecord)].sort((a,b)=>String(b.timestamp||'').localeCompare(String(a.timestamp||'')));}
   function transactionPlayers(x){
     if(x._source==='legacy')return [...new Set((x._meta?.players||[]).map(canonicalPlayerName).filter(Boolean))];
-    const a=x._action||{},names=[];if(a.type==='Trade'){for(const m of a.moves||[])names.push(m.player);for(const v of Object.values(a.conditionalDelists||{}))names.push(...(v||[]));}else if(a.type==='Rookie swap')names.push(a.playerIn,a.playerOut);else if(['Rookie elevation','Renewal','Drafted'].includes(a.type))names.push(a.player);else if(a.type==='List reset')names.push(...(a.toField||[]),...(a.toInterchange||[]));else if(a.type==='Delisted')names.push(...(a.players||[a.player]));return [...new Set(names.map(canonicalPlayerName).filter(Boolean))];
+    const a=x._action||{},names=[];if(a.type==='Trade'){for(const m of a.moves||[])names.push(m.player);for(const v of Object.values(a.conditionalDelists||{}))names.push(...(v||[]));}else if(a.type==='Rookie swap'){const l=swapLegs(a);names.push(...l.ins.map(x=>x.player),...l.outs);}else if(['Rookie elevation','Renewal','Drafted'].includes(a.type))names.push(a.player);else if(a.type==='List reset')names.push(...(a.toField||[]),...(a.toInterchange||[]));else if(a.type==='Delisted')names.push(...(a.players||[a.player]));return [...new Set(names.map(canonicalPlayerName).filter(Boolean))];
   }
   function transactionPickRefs(x){
     if(x._source==='legacy'){
@@ -3051,7 +3145,7 @@
       const delistText=(names=[])=>names.length?` · conditional delist ${names.join(', ')}`:'';
       return `${team(p.proposerTeam).name} sends ${fmt(a)}${delistText(da)} · ${team(p.counterpartyTeam).name} sends ${fmt(b)}${delistText(db)}`;
     }
-    if(p.type==='SWAP') return `${x.playerIn||''} → Field · ${x.playerOut||''} → Interchange`;
+    if(p.type==='SWAP'){const l=swapPayloadLegs(x);return `${l.ins.map(i=>`${i.player}${i.position?` (${String(i.position).toUpperCase()})`:''}`).join(', ')} → Field · ${l.outs.join(', ')} → Interchange`;}
     if(p.type==='DELIST') return `${(x.players||[]).join(', ')||'No players selected'}`;
     if(p.type==='ELEVATION') return `${x.player||''}: Rookie → Main · ${x.position||''} · ${money(x.newSalary||0)}`;
     if(p.type==='RENEWAL') return `${x.player||''}: renew ${money(x.oldSalary||0)} → ${money(x.newSalary||0)} · ${x.oldPosition||''} → ${x.position||''} · next renewal before ${x.contractEnd||''}`;
@@ -3366,8 +3460,8 @@
       return `<div class="notice"><strong>Counterparty:</strong> ${p.counterpartyDecidedAt?'Accepted '+fmtDate(p.counterpartyDecidedAt):'Awaiting team acceptance'}</div>${(da.length||db.length)?'<div class="notice conditional-trade-note"><strong>Atomic trade package:</strong> conditional delistings below execute only with this approved trade. Rejecting the trade leaves every listed player on their current roster.</div>':''}${tradeVisualAssetsHtml(p.proposerTeam,p.counterpartyTeam,a,b,p.phase||'Pre-Season',da,db)}${tradeImpactHtml(p.proposerTeam,p.counterpartyTeam,a,b,da,db)}${commissionerProjectedRosterHtml(p.proposerTeam)}${commissionerProjectedRosterHtml(p.counterpartyTeam)}`;
     }
     if(p.type==='SWAP'){
-      const x=p.payload||{},action={type:'Rookie swap',status:'CONFIRMED',team:p.proposerTeam,playerIn:x.playerIn,playerOut:x.playerOut,playerInPosition:x.fieldPosition||''},before=effectiveRosters(),rosters=effectiveRosters(action);
-      return `${x.fieldPosition?`<div class="notice"><strong>Field position:</strong> ${esc(x.playerIn||'')} will enter as ${esc(x.fieldPosition)}.</div>`:''}${rosterImpactTeamHtml(p.proposerTeam,before[p.proposerTeam]||[],rosters[p.proposerTeam]||[],'After proposed swap')}`;
+      const x=p.payload||{},l=swapPayloadLegs(x),action=swapActionFor(p.proposerTeam,l.ins,l.outs),before=effectiveRosters(),rosters=effectiveRosters(action),problems=swapProblems(p.proposerTeam,l.ins,l.outs,before);
+      return `<div class="notice"><strong>One swap${l.ins.length+l.outs.length>2?` moving ${l.ins.length+l.outs.length} players`:''}:</strong> ${esc(l.ins.map(i=>`${i.player} onto the Field as ${String(i.position||'').toUpperCase()||'?'}`).join(', '))}; ${esc(l.outs.join(', '))} to the Interchange.</div>${problems.length?`<div class="notice danger"><strong>Blocked as things stand:</strong> ${esc(problems.join(' '))}</div>`:''}${rosterImpactTeamHtml(p.proposerTeam,before[p.proposerTeam]||[],rosters[p.proposerTeam]||[],'After proposed swap')}`;
     }
     if(p.type==='DELIST'){
       const x=p.payload||{},players=x.players||[],action={type:'Delisted',status:'CONFIRMED',team:p.proposerTeam,players},rosters=effectiveRosters(action);return `<div class="notice"><strong>Players to remove:</strong> ${esc(players.join(', '))}</div>`+capReadout(p.proposerTeam,rosters)+commissionerProjectedRosterHtml(p.proposerTeam);
@@ -3412,10 +3506,10 @@
       const fmt=v=>[...(v.players||[]),...(v.picks||[]).map(n=>pickLabel(n,phase))].join(', ')||'No assets',fmtDelists=names=>names.length?` · conditional delist ${names.join(', ')}`:'',pickTransfers=[...buildPickTransfers(p.proposerTeam,p.counterpartyTeam,a.picks||[],phase),...buildPickTransfers(p.counterpartyTeam,p.proposerTeam,b.picks||[],phase)];
       action={...test,teamA:p.proposerTeam,teamB:p.counterpartyTeam,phase,season:currentSeason(),effectiveFromRound:nextUnfinalizedScoringRound(),timestamp:new Date().toISOString(),picks:{[p.proposerTeam]:a.picks||[],[p.counterpartyTeam]:b.picks||[]},pickTransfers,detail:`${phase}: ${team(p.proposerTeam).owner} sends ${fmt(a)}${fmtDelists(da)} · ${team(p.counterpartyTeam).owner} sends ${fmt(b)}${fmtDelists(db)}`};
     }else if(p.type==='SWAP'){
-      const x=p.payload||{},used=swapsUsed(p.proposerTeam),rows=effectiveRosters()[p.proposerTeam]||[],pin=rows.find(r=>r.player===x.playerIn),choices=positionChoices(pin?.position||'');
-      const fieldPosition=String(x.fieldPosition||pin?.position||'').toUpperCase();if(!pin||!choices.includes(fieldPosition)){return {error:'Swap approval blocked: choose a valid PEGS Field position for the incoming player.'};}
-      const pout=rows.find(r=>r.player===x.playerOut);if(!pout||String(pout.position||'').toUpperCase()!==fieldPosition){return {error:`Swap approval blocked: swaps are like-for-like, and ${x.playerOut||'the Field player'} doesn't play ${fieldPosition}.`};}
-      action={type:'Rookie swap',status:'CONFIRMED',team:p.proposerTeam,playerIn:x.playerIn,playerOut:x.playerOut,playerInPosition:fieldPosition,season:swapSeason(),effectiveFromRound:nextUnfinalizedScoringRound(),timestamp:new Date().toISOString(),detail:`${x.playerIn} → Field (${fieldPosition}); ${x.playerOut} → Interchange`};const rosters=effectiveRosters(action);if(used>=D.rules.maxSwaps||!rosterIsLegal(rosters[p.proposerTeam]||[])){return {error:'Swap approval blocked by current roster rules or swap limit.'};}
+      const x=p.payload||{},used=swapsUsed(p.proposerTeam),l=swapPayloadLegs(x),problems=swapProblems(p.proposerTeam,l.ins,l.outs);
+      if(problems.length){return {error:`Swap approval blocked: ${problems[0]}`};}
+      if(used>=D.rules.maxSwaps){return {error:`Swap approval blocked: ${team(p.proposerTeam).owner} has used all ${D.rules.maxSwaps} swaps for ${swapSeason()}.`};}
+      action={...swapActionFor(p.proposerTeam,l.ins,l.outs),season:swapSeason(),effectiveFromRound:nextUnfinalizedScoringRound(),timestamp:new Date().toISOString()};
     }else if(p.type==='DELIST'){
       const x=p.payload||{},players=[...new Set((x.players||[]).filter(Boolean))],rows=effectiveRosters()[p.proposerTeam]||[],owned=new Set(rows.map(r=>r.player));if(!players.length||!players.every(name=>owned.has(name))){return {error:'Delisting approval blocked: one or more players are no longer owned by this team.'};}action={type:'Delisted',status:'CONFIRMED',team:p.proposerTeam,phase:p.phase||'',season:currentSeason(),effectiveFromRound:nextUnfinalizedScoringRound(),players,timestamp:new Date().toISOString(),detail:`${p.phase||'Delisting'}: ${players.join(', ')}`};
     }else if(p.type==='ELEVATION'){
@@ -4283,7 +4377,7 @@
   //  * League history is individual records replayed in the order things
   //    happened; the server rebuilds every roster itself.
   // =====================================================================
-  const APP_VERSION = '15.0.10';
+  const APP_VERSION = '15.0.12';
   const STATE_VERSIONS_KEY = 'pegs-state-versions-v15';
   const HISTORY_HEAD_KEY = 'pegs-history-head-v15';
   const RESULTS_VERSIONS_KEY = 'pegs-results-versions-v15';

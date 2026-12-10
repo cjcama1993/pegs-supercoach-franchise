@@ -1405,3 +1405,12 @@ li.bad{border-color:rgba(227,38,54,.45)!important}
 @media (max-width:520px){.draft-pool-controls{grid-template-columns:1fr}}
 /* Commissioner: season averages and late list additions */
 .season-averages-card,.late-additions-card{margin-top:16px}
+/* Draft pool: exact-position chips (any number on at once) */
+.draft-pos-group .field-label small{font-weight:600;color:#7f93a5}
+.draft-pos-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.draft-pos-chip{min-height:34px;padding:6px 12px;border-radius:999px;border:1px solid rgba(80,125,164,.35);background:rgba(8,23,35,.9);color:#c9d6e2;font-size:12.5px;font-weight:800;letter-spacing:.02em;cursor:pointer}
+.draft-pos-chip:hover{border-color:rgba(120,170,210,.6);color:#fff}
+.draft-pos-chip[aria-pressed="true"]{background:#2563eb;border-color:#2563eb;color:#fff}
+.draft-pos-chip:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
+.draft-pool-controls{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}
+@media (max-width:720px){.draft-pool-controls{grid-template-columns:1fr}}

@@ -2748,7 +2748,7 @@
       if(result?.changed){if(result.draft_state)localStorage.setItem(DRAFT_STATE_KEY,JSON.stringify(result.draft_state));if(result.versions)setStateVersions(result.versions);await syncFromServer().catch(()=>{});render();}
     }catch(_){}
   }
-  let draftPosFilter='',draftSort='avg-desc';
+  let draftPosFilter=new Set(),draftSort='avg-desc';
   function getSeasonAverages(){try{return JSON.parse(localStorage.getItem(SEASON_AVERAGES_KEY)||'null')||{};}catch(_){return {};}}
   // The average shown for a pool player: last season's for the Pre-Season and
   // Rookie drafts, this season's (from the Mid-Season list) for the Mid-Season draft.
@@ -2761,16 +2761,17 @@
     const club=normalizeAflCode(p.club)||String(p.club||'').toUpperCase(),hit=list.find(x=>x.club===club)||(list.length===1?list[0]:null);
     return hit?{avg:Number(hit.avg||0)||null,games:hit.games==null?null:Number(hit.games)}:{avg:null,games:null};
   }
+  // Exact SuperCoach positions in the pool, in field order (DEF, MID, RUC, FWD;
+  // single positions before their dual-position versions).
   function draftPositionOptions(){
-    const exact=[...new Set(frozenDraftPlayers().map(p=>String(p.position||'').toUpperCase()).filter(Boolean))].sort();
-    return {singles:['DEF','MID','FWD','RUC'],exact};
+    const rank=x=>['DEF','MID','RUC','FWD'].indexOf(x),key=pos=>pos.split('/').map(x=>{const r=rank(x);return r<0?9:r;});
+    return [...new Set(frozenDraftPlayers().map(p=>String(p.position||'').toUpperCase()).filter(Boolean))].sort((a,b)=>{const x=key(a),y=key(b);return x[0]-y[0]||x.length-y.length||(x[1]??0)-(y[1]??0)||a.localeCompare(b);});
   }
   function availablePlayersAll() {
     const q=draftSearch.trim().toLowerCase(),pool=frozenDraftPlayers(),state=getDraftState();
     const rostered=rosteredNameMatcher();
-    const [kind,value]=String(draftPosFilter||'').split(':');
     const rows=pool.filter(p=>!rostered.has(p.player,p.club)&&(!q||String(p.player).toLowerCase().includes(q)||String(p.club).toLowerCase().includes(q)||String(p.position).toLowerCase().includes(q)))
-      .filter(p=>{const pos=String(p.position||'').toUpperCase();return !kind||(kind==='any'?pos.split('/').includes(value):pos===value);})
+      .filter(p=>!draftPosFilter.size||draftPosFilter.has(String(p.position||'').toUpperCase()))
       .map(p=>({...p,_avg:draftAverageFor(p,state)}));
     const price=p=>Number(p.price||p.startPrice||0),avg=p=>p._avg.avg==null?-1:p._avg.avg;
     const sorters={'avg-desc':(a,b)=>avg(b)-avg(a)||price(b)-price(a),'avg-asc':(a,b)=>(avg(a)<0?1e9:avg(a))-(avg(b)<0?1e9:avg(b)),'price-desc':(a,b)=>price(b)-price(a),'price-asc':(a,b)=>price(a)-price(b),'name':(a,b)=>String(a.player).localeCompare(String(b.player))};
@@ -2787,8 +2788,9 @@
   }
   function draftPoolControlsHtml(){
     const o=draftPositionOptions(),label=draftAverageSeason(),t=draftTerms(),savedMissing=t.type!=='Mid-Season'&&!getSeasonAverages()[String(label)];
-    const opt=(v,text)=>`<option value="${esc(v)}" ${draftPosFilter===v?'selected':''}>${esc(text)}</option>`,sopt=(v,text)=>`<option value="${v}" ${draftSort===v?'selected':''}>${esc(text)}</option>`;
-    return `<div class="draft-pool-controls"><div class="field-group"><label for="draft-pos-filter">Position</label><select class="select" id="draft-pos-filter">${opt('','All positions')}<optgroup label="Can play">${o.singles.map(x=>opt('any:'+x,`${x} (incl. dual positions)`)).join('')}</optgroup><optgroup label="Exact SuperCoach position">${o.exact.map(x=>opt('exact:'+x,`${x} only`)).join('')}</optgroup></select></div><div class="field-group"><label for="draft-sort">Sort by</label><select class="select" id="draft-sort">${sopt('avg-desc',`${label} average: high to low`)}${sopt('avg-asc',`${label} average: low to high`)}${sopt('price-desc','Price: high to low')}${sopt('price-asc','Price: low to high')}${sopt('name','Name: A to Z')}</select></div></div>${savedMissing?`<p class="draft-pool-note">${label} averages haven't been saved, so they aren't shown. The Commissioner can save them from Roster windows.</p>`:''}`;
+    const sopt=(v,text)=>`<option value="${v}" ${draftSort===v?'selected':''}>${esc(text)}</option>`;
+    for(const x of [...draftPosFilter])if(!o.includes(x))draftPosFilter.delete(x);
+    return `<div class="draft-pool-controls"><div class="field-group draft-pos-group" role="group" aria-labelledby="draft-pos-label"><span class="field-label" id="draft-pos-label">Position <small>(choose any)</small></span><div class="draft-pos-chips" id="draft-pos-chips"><button type="button" class="draft-pos-chip" data-draft-pos="" aria-pressed="${draftPosFilter.size?'false':'true'}">All</button>${o.map(x=>`<button type="button" class="draft-pos-chip" data-draft-pos="${esc(x)}" aria-pressed="${draftPosFilter.has(x)?'true':'false'}">${esc(x)}</button>`).join('')}</div></div><div class="field-group"><label for="draft-sort">Sort by</label><select class="select" id="draft-sort">${sopt('avg-desc',`${label} average: high to low`)}${sopt('avg-asc',`${label} average: low to high`)}${sopt('price-desc','Price: high to low')}${sopt('price-asc','Price: low to high')}${sopt('name','Name: A to Z')}</select></div></div>${savedMissing?`<p class="draft-pool-note">${label} averages haven't been saved, so they aren't shown. The Commissioner can save them from Roster windows.</p>`:''}`;
   }
 
   function draftTerms(state=getDraftState()){
@@ -5390,6 +5392,14 @@
     if(routeBtn){routeTo(routeBtn.dataset.route);return;}
     if(e.target.closest('#submit-draft-proposal')){void handleDraftProposalSubmission();return;}
     if(e.target.closest('#pass-draft-pick')){void handleDraftPass(e.target.closest('#pass-draft-pick'));return;}
+    const posChip=e.target.closest('[data-draft-pos]');
+    if(posChip){
+      const v=posChip.dataset.draftPos;
+      if(!v)draftPosFilter.clear();else if(draftPosFilter.has(v))draftPosFilter.delete(v);else draftPosFilter.add(v);
+      document.querySelectorAll('[data-draft-pos]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.draftPos?draftPosFilter.has(b.dataset.draftPos):!draftPosFilter.size)));
+      const results=document.getElementById('draft-search-results');if(results)results.innerHTML=draftPoolListHtml();
+      return;
+    }
     const action=e.target.closest('[data-action]'); if(!action)return;
     const type=action.dataset.action;
     if(type==='open-team'){selectedRosterFilter='ALL';teamRosterViewMode='CURRENT';plannerPreviewTradeIds.clear();routeTo('team/'+action.dataset.team);}
@@ -5409,7 +5419,7 @@
     if(e.target.id==='results-round-select'){routeTo('results/'+e.target.value);}
     if(e.target.id==='team-view-select'){selectedRosterFilter='ALL';teamRosterViewMode='CURRENT';plannerPreviewTradeIds.clear();const value=String(e.target.value||'').toUpperCase();if(value===loggedTeamKey())routeTo('teams');else routeTo('team/'+value);}
     if(['draft-contract','draft-status','draft-fixed-position'].includes(e.target.id)) refreshDraftCheck();
-    if(['draft-pos-filter','draft-sort'].includes(e.target.id)){if(e.target.id==='draft-pos-filter')draftPosFilter=e.target.value;else draftSort=e.target.value;const results=document.getElementById('draft-search-results');if(results)results.innerHTML=draftPoolListHtml();}
+    if(e.target.id==='draft-sort'){draftSort=e.target.value;const results=document.getElementById('draft-search-results');if(results)results.innerHTML=draftPoolListHtml();}
   });
 
   document.addEventListener('input', e => {

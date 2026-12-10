@@ -5,7 +5,7 @@
 // history follows in the background.
 (() => {
   'use strict';
-  const VERSION = '15.0.6';
+  const VERSION = '15.0.7';
   const CONFIG = window.PEGS_CONFIG || {};
   const BASE = String(CONFIG.supabaseUrl || '').replace(/\/$/, '');
   const KEY = CONFIG.supabaseAnonKey || '';

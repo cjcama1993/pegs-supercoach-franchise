@@ -1393,3 +1393,7 @@ li.bad{border-color:rgba(227,38,54,.45)!important}
 .field-group .field-label{font-size:11px;color:#9fb1c1;font-weight:800}
 /* A disabled button looks disabled */
 .primary-button:disabled,.secondary-button:disabled{opacity:.45;cursor:not-allowed;box-shadow:none;filter:saturate(.6)}
+/* Draft: pass the current pick */
+.draft-pass-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0 0}
+.draft-pass-row small{color:#9fb1c1;font-size:12.5px;flex:1 1 220px}
+.draft-pick.draft-pass .draft-player strong{color:#9fb1c1;font-style:italic}

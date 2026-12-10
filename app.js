@@ -388,7 +388,7 @@
     }else if(a.type==='Rookie swap'){
       const rows=rosters[a.team]||[],pin=rows.find(p=>p.player===a.playerIn),pout=rows.find(p=>p.player===a.playerOut);if(pin){pin.status='Field';if(a.playerInPosition)pin.position=String(a.playerInPosition).toUpperCase();}if(pout)pout.status='Interchange';
     }else if(a.type==='Rookie elevation'&&a.team&&a.player){
-      const rows=rosters[a.team]||[],rec=rows.find(p=>p.player===a.player);if(rec){rec.contract='Main';rec.salary=Number(a.newSalary||rec.salary||0);rec.position=String(a.newPosition||rec.position||'').toUpperCase();if(a.contractEnd)rec.contractEnd=Number(a.contractEnd);}
+      const rows=rosters[a.team]||[],rec=rows.find(p=>p.player===a.player);if(rec){rec.contract='Main';rec.salary=Number(a.newSalary||rec.salary||0);rec.position=String(a.newPosition||rec.position||'').toUpperCase();if(a.contractEnd)rec.contractEnd=Number(a.contractEnd);if(a.listStatus)rec.status=String(a.listStatus);}
     }else if(a.type==='Delisted'&&a.team){
       const names=new Set((a.players||[a.player]).filter(Boolean));if(names.size)rosters[a.team]=(rosters[a.team]||[]).filter(p=>!names.has(p.player));
     }
@@ -1263,7 +1263,7 @@
   }
   function rookieElevationTerms(phase='Pre-Season',season=elevationSeasonFor(phase)){
     const normalized=normalizedDraftType(phase),s=Number(season||elevationSeasonFor(normalized)),mid=normalized==='Mid-Season';
-    return {phase:normalized,season:s,years:mid?2.5:3,label:mid?'2.5-year':'3-year',contractEnd:s+3};
+    return {phase:normalized,season:s,years:mid?2.5:3,label:mid?'2.5-year':'3-year',contractEnd:s+3,listStatus:mid?undefined:'Field'};
   }
   function actionSeason(action){
     const explicit=Number(action?.season||action?.draftSeason||0);if(explicit)return explicit;
@@ -1466,6 +1466,15 @@
     let master={season,phase:normalized,captured_at:capturedAt,confirmed_at:null,reconciled_at:null,source:'Supercoach.live current full player list',status:complete?'CAPTURED':'INCOMPLETE',complete,club_count:clubResults.length,club_results:clubChecks,player_count:players.length,players,dropped_rows:dropped,merged_duplicates:merged,identity:normalizedPlayerIdentity(previous?.identity),season_check:seasonCheck};
     master=reconcilePlayerMaster(master,effectiveRosters());savePlayerMaster(master);onProgress(18,'DONE');return master;
   }
+  function preseasonListReset(season){
+    const rosters=effectiveRosters(),now=new Date().toISOString(),out=[];
+    for(const t of D.teams||[]){
+      const rows=rosters[t.key]||[],toField=rows.filter(r=>String(r.contract||'').toLowerCase()==='main'&&r.status!=='Field').map(r=>r.player),toInterchange=rows.filter(r=>String(r.contract||'').toLowerCase()==='rookie'&&r.status!=='Interchange').map(r=>r.player);
+      if(!toField.length&&!toInterchange.length)continue;
+      out.push(addCommissionerAction({type:'List reset',status:'CONFIRMED',team:t.key,phase:'Pre-Season',season:Number(season),automatic:true,toField,toInterchange,timestamp:now,detail:`Pre-Season list reset: ${[...toField.map(n=>`${n} → Field`),...toInterchange.map(n=>`${n} → Interchange`)].join('; ')}`}));
+    }
+    return out;
+  }
   async function confirmPlayerMasterAndOpenWindow(phase=playerMasterPhaseForCycle()){
     if(!commissionerLoggedIn())throw new Error('Commissioner login required.');
     const cycle=rosterCycleState(),normalized=normalizedDraftType(phase),r=playerMasterReadiness(normalized,cycle.season);
@@ -1476,6 +1485,8 @@
     const now=new Date().toISOString(),master=reconcilePlayerMaster({...r.master,status:'CONFIRMED',confirmed_at:now,confirmed_phase:normalized},effectiveRosters());
     savePlayerMaster(master);
     if(backendConfigured())await pushSharedState('player_master',master);
+    if(normalized==='Pre-Season')preseasonListReset(cycle.season);
+    await rebaseDraftPicks(normalized==='Pre-Season'?['Pre-Season','Rookie Draft']:['Mid-Season']);
     const windows=setRosterCyclePhase(normalized==='Mid-Season'?'MIDSEASON_WINDOW_OPEN':'PRESEASON_WINDOW_OPEN',{season:cycle.season,reason:'supercoach_player_list_confirmed'});
     if(backendConfigured())await pushSharedState('proposal_windows',windows);
     if(backendConfigured())await logCommissioner('PLAYER_MASTER_CONFIRMED','player_master',`${cycle.season}-${normalized}`,{season:cycle.season,phase:normalized,playerCount:master.player_count,listedCount:master.listed_count,unlistedCount:master.unlisted_count,missingRosterCount:master.missing_roster_count,capturedAt:master.captured_at});
@@ -1772,9 +1783,10 @@
     const fieldRows=rows.filter(x=>String(x.status).toLowerCase()==='field');
     const counts={main:rows.filter(x=>String(x.contract).toLowerCase()==='main').length,rookie:rows.filter(x=>String(x.contract).toLowerCase()==='rookie').length,field:fieldRows.length,interchange:rows.filter(x=>String(x.status).toLowerCase()==='interchange').length,invalidFieldPositions:fieldRows.filter(x=>!validPegsPosition(x.position)).length};
     for(const pos of Object.keys(D.rules.positionMax)) counts[pos]=fieldRows.filter(x=>String(x.position||'').toUpperCase()===pos).length;
+    counts.mainPositions={};for(const pos of Object.keys(D.rules.positionMax)) counts.mainPositions[pos]=rows.filter(x=>String(x.contract).toLowerCase()==='main'&&String(x.position||'').toUpperCase()===pos).length;
     return {caps:{main,field,rookie},counts};
   }
-  function rosterIsLegal(rows){const x=rosterSummary(rows);return x.caps.main<=D.rules.mainContractCap&&x.caps.field<=D.rules.fieldCap&&x.caps.rookie<=D.rules.rookieContractCap&&x.counts.main<=28&&x.counts.rookie<=3&&x.counts.field<=D.rules.maxFieldPlayers&&x.counts.invalidFieldPositions===0&&Object.entries(D.rules.positionMax).every(([p,m])=>(x.counts[p]||0)<=m);}
+  function rosterIsLegal(rows){const x=rosterSummary(rows);return x.caps.main<=D.rules.mainContractCap&&x.caps.field<=D.rules.fieldCap&&x.caps.rookie<=D.rules.rookieContractCap&&x.counts.main<=28&&x.counts.rookie<=3&&x.counts.field<=D.rules.maxFieldPlayers&&x.counts.invalidFieldPositions===0&&(x.counts.interchange||0)<=3&&Object.entries(D.rules.positionMax).every(([p,m])=>(x.counts.mainPositions?.[p]||0)<=m)&&Object.entries(D.rules.positionMax).every(([p,m])=>(x.counts[p]||0)<=m);}
   function applyLegacyTransactionInverse(out,meta){
     const inv=meta?.inverse||{};
     if(inv.kind==='REMOVE_PLAYER'){
@@ -1798,8 +1810,10 @@
       for(const [teamKey,names] of Object.entries(a.conditionalDelists||{})){const remove=new Set((names||[]).filter(Boolean));if(remove.size)out[teamKey]=(out[teamKey]||[]).filter(p=>!remove.has(p.player));}
     } else if(a.type==='Rookie swap'){
       const rows=out[a.team]||[]; const pin=rows.find(p=>p.player===a.playerIn); const pout=rows.find(p=>p.player===a.playerOut); if(pin){pin.status='Field';if(a.playerInPosition)pin.position=String(a.playerInPosition).toUpperCase();} if(pout) pout.status='Interchange';
+    } else if(a.type==='List reset' && a.team){
+      const rows=out[a.team]||[],toField=new Set(a.toField||[]),toInterchange=new Set(a.toInterchange||[]);for(const rec of rows){if(toField.has(rec.player))rec.status='Field';else if(toInterchange.has(rec.player))rec.status='Interchange';}
     } else if(a.type==='Rookie elevation' && a.team && a.player){
-      const rows=out[a.team]||[];const rec=rows.find(p=>p.player===a.player);if(rec){rec.contract='Main';rec.salary=Number(a.newSalary||rec.salary||0);rec.position=String(a.newPosition||rec.position||'').toUpperCase();if(a.contractEnd)rec.contractEnd=Number(a.contractEnd);}
+      const rows=out[a.team]||[];const rec=rows.find(p=>p.player===a.player);if(rec){rec.contract='Main';rec.salary=Number(a.newSalary||rec.salary||0);rec.position=String(a.newPosition||rec.position||'').toUpperCase();if(a.contractEnd)rec.contractEnd=Number(a.contractEnd);if(a.listStatus)rec.status=String(a.listStatus);}
     } else if(a.type==='Renewal' && a.team && a.player){
       const rows=out[a.team]||[];const rec=rows.find(p=>p.player===a.player);if(rec){rec.contract='Main';rec.salary=Number(a.newSalary||rec.salary||0);rec.position=String(a.newPosition||rec.position||'').toUpperCase();if(a.contractEnd)rec.contractEnd=Number(a.contractEnd);}
     } else if(a.type==='Drafted' && a.team && a.player){
@@ -2439,14 +2453,19 @@
     return `<section class="card card-pad team-interchange-request"><div class="section-title"><div><span class="eyebrow">Roster management</span><h2>Interchange Request</h2></div><span class="badge neutral">Commissioner approval</span></div><p class="muted-copy">Move one Interchange player onto the Field and one Field player to Interchange. Contracts and salaries stay unchanged. Dual-position players nominate the PEGS position used when entering the Field.</p><input type="hidden" id="proposal-swap-team" value="${esc(teamKey)}"><div class="form-grid interchange-request-grid"><div class="field-group"><label for="proposal-swap-in">Interchange → Field</label><select class="select" id="proposal-swap-in">${playerOptions(teamKey,'Interchange','Select interchange player')}</select></div><div class="field-group"><label for="proposal-swap-out">Field → Interchange</label><select class="select" id="proposal-swap-out">${playerOptions(teamKey,'Field','Select field player')}</select></div><div class="field-group" id="proposal-swap-position-group" style="display:none"><label for="proposal-swap-position">PEGS Field position</label><select class="select" id="proposal-swap-position"></select><small class="field-help">For a dual-position player, choose the fixed PEGS position used on the Field.</small></div></div><div id="proposal-swap-validation" style="margin-top:14px"></div><div class="button-row"><button class="primary-button" id="submit-swap-proposal" disabled>Submit Interchange Request</button></div></section>`;
   }
 
+  function swapSeason(){return Number(rosterCycleState()?.season||currentSeason());}
+  function swapsUsed(teamKey,season=swapSeason()){
+    const mine=x=>x.type==='Rookie swap'&&String(x.team||'').toUpperCase()===String(teamKey||'').toUpperCase()&&actionSeason(x)===Number(season);
+    return visibleLegacyTransactions().filter(mine).length+getCommissionerActions().filter(x=>x.status==='CONFIRMED'&&mine(x)).length;
+  }
   function bindInterchangeRequest(teamKey){
     const si=document.getElementById('proposal-swap-in'),so=document.getElementById('proposal-swap-out'),sp=document.getElementById('proposal-swap-position'),spg=document.getElementById('proposal-swap-position-group'),sv=document.getElementById('proposal-swap-validation'),submitSwap=document.getElementById('submit-swap-proposal');
     if(!si||!so||!sp||!spg||!sv||!submitSwap)return;
-    const usedCount=k=>visibleLegacyTransactions().filter(x=>x.type==='Rookie swap'&&x.team===k).length+getCommissionerActions().filter(x=>x.type==='Rookie swap'&&x.team===k&&x.status==='CONFIRMED').length;
+    const usedCount=k=>swapsUsed(k);
     const swapIncoming=()=>((effectiveRosters()[teamKey]||[]).find(p=>p.player===si.value)||null);
-    const validateSwap=()=>{const rec=swapIncoming(),choices=positionChoices(rec?.position||''),fieldPosition=String(sp?.value||choices[0]||'').toUpperCase(),before=effectiveRosters(),action={type:'Rookie swap',status:'CONFIRMED',team:teamKey,playerIn:si.value,playerOut:so.value,playerInPosition:fieldPosition},after=effectiveRosters(action),validPosition=Boolean(rec&&choices.includes(fieldPosition)),ok=Boolean(si.value&&so.value)&&validPosition&&usedCount(teamKey)<D.rules.maxSwaps&&rosterIsLegal(after[teamKey]||[]);sv.innerHTML=(si.value&&so.value?rosterImpactTeamHtml(teamKey,before[teamKey]||[],after[teamKey]||[],'After proposed interchange request'):'<div class="notice">Select the Interchange player coming in and the Field player going out.</div>')+`<div class="notice"><strong>Season swaps:</strong> ${usedCount(teamKey)} / ${D.rules.maxSwaps} already confirmed.${choices.length>1?` <strong>${esc(rec.player)}</strong> is dual-position; ${esc(fieldPosition||'choose a position')} will be used on the Field.`:''}</div>`+(!ok&&si.value&&so.value?'<div class="notice danger">This request is blocked until the resulting roster passes every salary, list and Field-position rule.</div>':'');submitSwap.disabled=!ok;return ok;};
-    const refreshSwapPosition=()=>{const rec=swapIncoming(),choices=positionChoices(rec?.position||'');sp.innerHTML=choices.map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join('');sp.disabled=!choices.length;spg.style.display=choices.length>1?'block':'none';if(choices.length)sp.value=choices[0];validateSwap();};
-    si.addEventListener('change',refreshSwapPosition);so.addEventListener('change',validateSwap);sp.addEventListener('change',validateSwap);refreshSwapPosition();
+    const validateSwap=()=>{const rec=swapIncoming(),choices=positionChoices(rec?.position||''),fieldPosition=String(sp?.value||choices[0]||'').toUpperCase(),before=effectiveRosters(),action={type:'Rookie swap',status:'CONFIRMED',team:teamKey,playerIn:si.value,playerOut:so.value,playerInPosition:fieldPosition},after=effectiveRosters(action),validPosition=Boolean(rec&&choices.includes(fieldPosition)),outRec=(before[teamKey]||[]).find(p=>p.player===so.value),likeForLike=Boolean(outRec&&String(outRec.position||'').toUpperCase()===fieldPosition),ok=Boolean(si.value&&so.value)&&validPosition&&likeForLike&&usedCount(teamKey)<D.rules.maxSwaps&&rosterIsLegal(after[teamKey]||[]);sv.innerHTML=(si.value&&so.value?rosterImpactTeamHtml(teamKey,before[teamKey]||[],after[teamKey]||[],'After proposed interchange request'):'<div class="notice">Select the Interchange player coming in and the Field player going out.</div>')+`${si.value&&so.value&&outRec&&!likeForLike?`<div class="notice danger"><strong>Swaps are like-for-like.</strong> ${esc(outRec.player)} plays ${esc(outRec.position)}, so the incoming rookie must take a ${esc(outRec.position)} spot${choices.length?` (${esc(rec?.player||'this rookie')} can play ${esc(choices.join('/'))})`:''}.</div>`:''}<div class="notice"><strong>Swaps used in ${swapSeason()}:</strong> ${usedCount(teamKey)} / ${D.rules.maxSwaps}.${choices.length>1?` <strong>${esc(rec.player)}</strong> is dual-position; ${esc(fieldPosition||'choose a position')} will be used on the Field.`:''}</div>`+(!ok&&si.value&&so.value?'<div class="notice danger">This request is blocked until the resulting roster passes every salary, list and Field-position rule.</div>':'');submitSwap.disabled=!ok;return ok;};
+    const refreshSwapPosition=()=>{const rec=swapIncoming(),choices=positionChoices(rec?.position||'');sp.innerHTML=choices.map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join('');sp.disabled=!choices.length;spg.style.display=choices.length>1?'block':'none';if(choices.length){const out=(effectiveRosters()[teamKey]||[]).find(p=>p.player===so.value),want=String(out?.position||'').toUpperCase();sp.value=choices.includes(want)?want:choices[0];}validateSwap();};
+    si.addEventListener('change',refreshSwapPosition);so.addEventListener('change',refreshSwapPosition);sp.addEventListener('change',validateSwap);refreshSwapPosition();
     submitSwap.addEventListener('click',async()=>{if(!validateSwap())return;try{await submitProposal({type:'SWAP',phase:'In-Season',proposerTeam:teamKey,payload:{playerIn:si.value,playerOut:so.value,fieldPosition:String(sp.value||'').toUpperCase()}});toast('Interchange Request sent to the Commissioner.');renderTeamDetail(teamKey,true);}catch(e){toast(e.message||'Could not submit the Interchange Request.');}});
   }
 
@@ -2459,8 +2478,8 @@
     const x=p?.payload||{},type=String(p?.type||'').toUpperCase();
     if(type==='TRADE')return tradeActionFor(p.proposerTeam,p.counterpartyTeam,x.assetsA||{players:[],picks:[]},x.assetsB||{players:[],picks:[]},x.conditionalDelistsA||[],x.conditionalDelistsB||[]);
     if(type==='DELIST')return {type:'Delisted',status:'CONFIRMED',team:p.proposerTeam,players:[...(x.players||[])]};
-    if(type==='ELEVATION'){const phase=normalizedDraftType(p.phase||'Pre-Season'),season=Number(x.season||elevationSeasonFor(phase)),terms=rookieElevationTerms(phase,season),master=currentSupercoachPlayer(x.player,phase);return {type:'Rookie elevation',status:'CONFIRMED',team:p.proposerTeam,player:x.player,newSalary:Number(master?.price||x.newSalary||0),newPosition:String(x.position||'').toUpperCase(),contractEnd:terms.contractEnd,contractTermYears:terms.years};}
-    if(type==='RENEWAL'){const season=Number(x.season||rosterCycleState().season||currentSeason()),master=currentSupercoachPlayer(x.player,'Pre-Season');return {type:'Renewal',status:'CONFIRMED',team:p.proposerTeam,player:x.player,newSalary:Number(master?.price||x.newSalary||0),newPosition:String(x.position||'').toUpperCase(),contractEnd:season+2,contractTermYears:2};}
+    if(type==='ELEVATION'){const phase=normalizedDraftType(p.phase||'Pre-Season'),season=Number(x.season||elevationSeasonFor(phase)),terms=rookieElevationTerms(phase,season),master=currentSupercoachPlayer(x.player,phase);return {type:'Rookie elevation',status:'CONFIRMED',team:p.proposerTeam,player:x.player,newSalary:Number(master?.price||x.newSalary||0),newPosition:String(x.position||'').toUpperCase(),contractEnd:terms.contractEnd,contractTermYears:terms.years,listStatus:terms.listStatus};}
+    if(type==='RENEWAL'){const season=Number(x.season||rosterCycleState().season||currentSeason()),master=currentSupercoachPlayer(x.player,'Pre-Season');return {type:'Renewal',status:'CONFIRMED',team:p.proposerTeam,player:x.player,newSalary:Number(master?.price||x.newSalary||0),newPosition:String(x.position||'').toUpperCase(),contractEnd:season+3,contractTermYears:3};}
     return null;
   }
   function plannerProposalAutoIncluded(p){
@@ -2495,6 +2514,8 @@
     if((x.counts.field||0)>D.rules.maxFieldPlayers)issues.push(`${x.counts.field-D.rules.maxFieldPlayers} too many Field players`);
     if(x.counts.invalidFieldPositions)issues.push(`${x.counts.invalidFieldPositions} Field player${x.counts.invalidFieldPositions===1?' has':'s have'} an invalid PEGS position`);
     Object.entries(D.rules.positionMax).forEach(([pos,max])=>{const over=Number(x.counts[pos]||0)-Number(max);if(over>0)issues.push(`${over} too many ${pos}`);});
+    Object.entries(D.rules.positionMax).forEach(([pos,max])=>{const over=Number(x.counts.mainPositions?.[pos]||0)-Number(max);if(over>0)issues.push(`${over} too many ${pos} on Main contracts`);});
+    if((x.counts.interchange||0)>3)issues.push(`${x.counts.interchange-3} too many on the Interchange (Rookie List)`);
     return issues;
   }
   function plannerDraftNeedsHtml(rows){
@@ -2526,7 +2547,7 @@
     const cycle=rosterCycleState(),target=Number(cycle.season||currentSeason()),preseason=String(cycle.phase||'').startsWith('PRESEASON'),expired=ctx.projectedRows.filter(r=>String(r.contract||'').toLowerCase()==='main'&&Number(r.contractEnd||0)>0&&Number(r.contractEnd)<=target),master=playerMasterReadiness('Pre-Season',target);
     if(!preseason&&!expired.length)return '';
     if(!expired.length)return `<section class="planner-renewals is-clear"><div class="planner-subhead"><div><span class="eyebrow">Contract decisions</span><h3>Renewals</h3></div><span class="badge green">NONE DUE</span></div><p>No expired Main contracts remain unresolved in this projected roster.</p></section>`;
-    const rows=expired.map(r=>{const sc=currentSupercoachPlayer(r.player,'Pre-Season'),positions=positionChoices(sc?.position||''),pending=ctx.proposals.some(p=>String(p.type||'').toUpperCase()==='RENEWAL'&&canonicalPlayerName(p.payload?.player)===canonicalPlayerName(r.player)&&activeProposalStatus(p.status)),positionOptions=positions.map(pos=>`<option value="${esc(pos)}" ${String(r.position||'').toUpperCase()===pos?'selected':''}>${esc(pos)}</option>`).join('');return `<div class="planner-renewal-row" data-renewal-player="${esc(r.player)}"><div><strong>${esc(r.player)}</strong><small>Renewal due before ${target} · previous PEGS ${esc(r.position)} · ${money(r.salary||0)}</small></div><div class="planner-renewal-terms">${sc?`<span>${money(sc.price)} · ${esc(positions.join('/'))}</span><small>Confirmed current SuperCoach terms · new 2-year Main contract</small><label class="screen-reader-only">Contract position for ${esc(r.player)}</label><select class="select planner-renewal-position" ${pending?'disabled':''}>${positionOptions}</select><button type="button" class="primary-button compact-button planner-renewal-submit" data-player="${esc(r.player)}" ${pending||!master.ready||!positions.length?'disabled':''}>${pending?'Renewal pending':'Request renewal'}</button>`:'<span>Not on confirmed SC list</span><small>No current renewal price/position is available. This contract must be resolved before the roster window can close.</small>'}</div></div>`;}).join('');
+    const rows=expired.map(r=>{const sc=currentSupercoachPlayer(r.player,'Pre-Season'),positions=positionChoices(sc?.position||''),pending=ctx.proposals.some(p=>String(p.type||'').toUpperCase()==='RENEWAL'&&canonicalPlayerName(p.payload?.player)===canonicalPlayerName(r.player)&&activeProposalStatus(p.status)),positionOptions=positions.map(pos=>`<option value="${esc(pos)}" ${String(r.position||'').toUpperCase()===pos?'selected':''}>${esc(pos)}</option>`).join('');return `<div class="planner-renewal-row" data-renewal-player="${esc(r.player)}"><div><strong>${esc(r.player)}</strong><small>Renewal due before ${target} · previous PEGS ${esc(r.position)} · ${money(r.salary||0)}</small></div><div class="planner-renewal-terms">${sc?`<span>${money(sc.price)} · ${esc(positions.join('/'))}</span><small>Confirmed current SuperCoach terms · new 3-year Main contract</small><label class="screen-reader-only">Contract position for ${esc(r.player)}</label><select class="select planner-renewal-position" ${pending?'disabled':''}>${positionOptions}</select><button type="button" class="primary-button compact-button planner-renewal-submit" data-player="${esc(r.player)}" ${pending||!master.ready||!positions.length?'disabled':''}>${pending?'Renewal pending':'Request renewal'}</button>`:'<span>Not on confirmed SC list</span><small>No current renewal price/position is available. This contract must be resolved before the roster window can close.</small>'}</div></div>`;}).join('');
     return `<section class="planner-renewals"><div class="planner-subhead"><div><span class="eyebrow">Preseason decisions</span><h3>Renewals requiring attention</h3></div><span class="badge amber">${expired.length} DUE</span></div><p>${master.ready?'Every renewal below is repriced from the confirmed SuperCoach master list captured before this roster window opened.':'The current SuperCoach master list must be confirmed before renewal terms can be set.'} A dual-position player must be assigned one eligible PEGS position for the full new contract.</p><div class="planner-renewal-list">${rows}</div></section>`;
   }
 
@@ -2537,7 +2558,7 @@
       if(!rec||String(rec.contract||'').toLowerCase()!=='main'||Number(rec.contractEnd||0)>season){toast('This contract no longer requires renewal.');renderTeamDetail(teamKey,true);return;}
       if(!sc||Number(sc.price||0)<=0||!positions.includes(pos)){toast('Choose a valid position from the confirmed Preseason SuperCoach list.');return;}
       btn.disabled=true;
-      try{await submitProposal({type:'RENEWAL',phase:'Pre-Season',proposerTeam:teamKey,payload:{player:rec.player,position:pos,season,newSalary:Number(sc.price),oldSalary:Number(rec.salary||0),oldPosition:rec.position||'',oldContractEnd:Number(rec.contractEnd||0),contractEnd:season+2,contractTermYears:2,quoteSource:'Confirmed Pre-Season SuperCoach master list',masterCapturedAt:getPlayerMaster()?.captured_at||'',masterConfirmedAt:getPlayerMaster()?.confirmed_at||''}});toast(`${rec.player} renewal sent to the Commissioner at ${money(sc.price)} · ${pos}.`);renderTeamDetail(teamKey,true);}catch(e){btn.disabled=false;toast(e.message||'Could not submit the renewal request.');}
+      try{await submitProposal({type:'RENEWAL',phase:'Pre-Season',proposerTeam:teamKey,payload:{player:rec.player,position:pos,season,newSalary:Number(sc.price),oldSalary:Number(rec.salary||0),oldPosition:rec.position||'',oldContractEnd:Number(rec.contractEnd||0),contractEnd:season+3,contractTermYears:3,quoteSource:'Confirmed Pre-Season SuperCoach master list',masterCapturedAt:getPlayerMaster()?.captured_at||'',masterConfirmedAt:getPlayerMaster()?.confirmed_at||''}});toast(`${rec.player} renewal sent to the Commissioner at ${money(sc.price)} · ${pos}.`);renderTeamDetail(teamKey,true);}catch(e){btn.disabled=false;toast(e.message||'Could not submit the renewal request.');}
     }));
   }
 
@@ -2654,25 +2675,33 @@
     if(type==='Mid-Season')return {type,season,contract:'Main',status:'Field',contractEnd:season+3,title:'Main contract · 2.5 seasons',detail:`Joins your Main contract list for the rest of ${season}, plus ${season+1} and ${season+2}.`};
     return {type,season,contract:'Main',status:'Field',contractEnd:season+3,title:'Main contract · 3 seasons',detail:`Joins your Main contract list for ${season}, ${season+1} and ${season+2}.`};
   }
+  function draftPlacement(teamKey,price,pos,terms=draftTerms()){
+    if(terms.contract==='Rookie')return 'Interchange';
+    const t=effectiveTeam(teamKey),max=Number(D.rules.positionMax[pos]||0);
+    return (t.counts.field||0)<D.rules.maxFieldPlayers&&(t.counts[pos]||0)<max&&Number(t.caps.field||0)+Number(price||0)<=D.rules.fieldCap?'Field':'Interchange';
+  }
   function validateDraft(teamKey, player, contract, status, fixedPosition='') {
-    const t=effectiveTeam(teamKey),price=Number(player?.price||player?.startPrice||0),pos=String(fixedPosition||String(player?.position||'').split('/')[0]).toUpperCase();
+    const price=Number(player?.price||player?.startPrice||0),pos=String(fixedPosition||String(player?.position||'').split('/')[0]).toUpperCase();
     const checks=[];if(!player)return checks;
-    const terms=draftTerms(),isRookieDraft=terms.type==='Rookie Draft',isMain=terms.contract==='Main',isField=terms.status==='Field',newMain=t.caps.main+(isMain?price:0),newField=t.caps.field+(isField?price:0),newRookie=t.caps.rookie+(!isMain?price:0),newMainCount=(t.counts.main||0)+(isMain?1:0),newRookieCount=(t.counts.rookie||0)+(!isMain?1:0),newFieldCount=t.counts.field+(isField?1:0),newPos=(t.counts[pos]||0)+(isField?1:0);
+    const terms=draftTerms(),isRookieDraft=terms.type==='Rookie Draft',placement=draftPlacement(teamKey,price,pos,terms);
     const rostered=new Set(Object.values(effectiveRosters()).flat().map(p=>canonicalPlayerName(p.player)));
     const validPositions=String(player?.position||'').toUpperCase().split('/').filter(Boolean);
     checks.push({label:'Player is currently unrostered',pass:!rostered.has(canonicalPlayerName(player.player)),detail:player.player});
     checks.push({label:'Frozen draft price available',pass:price>0,detail:money(price)});
     checks.push({label:'PEGS contract position',pass:Boolean(pos)&&validPositions.includes(pos),detail:pos||'Choose position'});
+    const after=effectiveRosters({type:'Drafted',status:'CONFIRMED',team:teamKey,player:player.player,position:pos,contract:terms.contract,listStatus:placement,salary:price,contractEnd:terms.contractEnd})[teamKey]||[],x=rosterSummary(after);
     if(isRookieDraft){
-      checks.push({label:'Rookie contract cap',pass:newRookie<=D.rules.rookieContractCap,detail:`${compactMoney(newRookie)} / ${compactMoney(D.rules.rookieContractCap)}`});
-      checks.push({label:'Rookie list size',pass:newRookieCount<=3,detail:`${newRookieCount} / 3`});
-      return checks;
+      checks.push({label:'Rookie contract cap',pass:x.caps.rookie<=D.rules.rookieContractCap,detail:`${compactMoney(x.caps.rookie)} / ${compactMoney(D.rules.rookieContractCap)}`});
+      checks.push({label:'Rookie List (Interchange) size',pass:(x.counts.interchange||0)<=3&&(x.counts.rookie||0)<=3,detail:`${x.counts.interchange||0} / 3`});
+    }else{
+      const max=Number(D.rules.positionMax[pos]||0),onMain=Number(x.counts.mainPositions?.[pos]||0);
+      checks.push({label:'Main contract cap',pass:x.caps.main<=D.rules.mainContractCap,detail:`${compactMoney(x.caps.main)} / ${compactMoney(D.rules.mainContractCap)}`});
+      checks.push({label:'Main contract list size',pass:(x.counts.main||0)<=28,detail:`${x.counts.main||0} / 28`});
+      if(pos)checks.push({label:`${pos} limit (Main list)`,pass:onMain<=max,detail:`${onMain} / ${max||'-'}`});
+      checks.push(placement==='Field'?{label:'List placement',pass:true,detail:'Field'}:{label:'List placement',pass:(x.counts.interchange||0)<=3,detail:`Interchange on a Main contract (a swap is using the Field spot) · ${x.counts.interchange||0} / 3`});
     }
-    checks.push({label:'Main contract cap',pass:newMain<=D.rules.mainContractCap,detail:`${compactMoney(newMain)} / ${compactMoney(D.rules.mainContractCap)}`});
-    checks.push({label:'Main contract list size',pass:newMainCount<=28,detail:`${newMainCount} / 28`});
-    checks.push({label:'Field salary cap',pass:newField<=D.rules.fieldCap,detail:`${compactMoney(newField)} / ${compactMoney(D.rules.fieldCap)}`});
-    checks.push({label:'Field list size',pass:newFieldCount<=D.rules.maxFieldPlayers,detail:`${newFieldCount} / ${D.rules.maxFieldPlayers}`});
-    if(pos)checks.push({label:`${pos} position limit`,pass:newPos<=(D.rules.positionMax[pos]||99),detail:`${newPos} / ${D.rules.positionMax[pos]||'-'}`});
+    // Anything else the pick would break.
+    if(checks.every(c=>c.pass)&&!rosterIsLegal(after))checks.push({label:'Other list rules',pass:false,detail:plannerIssueList(after).join(' · ')||'Breaks a list rule'});
     return checks;
   }
 
@@ -2739,7 +2768,8 @@
     const selected=draftSelection?draftPlayerByName(draftSelection):null,results=availablePlayers(),liveDraftActions=getCommissionerActions().filter(a=>a.type==='Drafted'&&a.status==='CONFIRMED');
     const reversedDraftPicks=new Set(Object.keys(getTransactionReversals()).map(k=>LEGACY_TRANSACTION_META[k]).filter(m=>m?.type==='Drafted'&&m.pick).map(m=>`${m.pick}|${m.team}|${canonicalPlayerName(m.players?.[0]||'')}`));
     const draftSource=[...D.draft.filter(d=>!reversedDraftPicks.has(`${Number(d.pick||0)}|${d.team}|${canonicalPlayerName(d.player)}`)),...liveDraftActions.map(a=>({pick:a.pick,team:a.team,player:a.player,position:a.position,club:a.club,salary:a.salary,type:a.phase||''}))];
-    const draftRows=draftSource.sort((a,b)=>(a.pick||0)-(b.pick||0)).map(d=>`<div class="draft-pick"><span class="pick-no">${d.pick}</span>${figurehead(d.team,'sm')}<span class="draft-player"><strong>${esc(d.player)}</strong><small>${esc(d.position)} - ${esc(d.club)} - ${esc(team(d.team).name)}</small></span><span class="money">${money(d.salary)}</span></div>`).join('');
+    for(const x of (Array.isArray(ds.passes)?ds.passes:[]))draftSource.push({pick:Number(x.pick),team:x.team,passed:true});
+    const draftRows=draftSource.sort((a,b)=>(a.pick||0)-(b.pick||0)).map(d=>d.passed?`<div class="draft-pick draft-pass"><span class="pick-no">${d.pick}</span>${figurehead(d.team,'sm')}<span class="draft-player"><strong>Passed</strong><small>${esc(team(d.team).name)}</small></span><span class="money">–</span></div>`:`<div class="draft-pick"><span class="pick-no">${d.pick}</span>${figurehead(d.team,'sm')}<span class="draft-player"><strong>${esc(d.player)}</strong><small>${esc(d.position)} - ${esc(d.club)} - ${esc(team(d.team).name)}</small></span><span class="money">${money(d.salary)}</span></div>`).join('');
     const myTurn=ds.active&&teamLoggedIn()&&loggedTeamKey()===currentTeam;
     const draftSub=ds.active?`${Number(ds.season||draftSeasonFor(ds.type))} ${esc(ds.type||'Draft')} · Pick <strong>${currentPick}</strong> · ${team(currentTeam).name} (${team(currentTeam).owner}) · <strong id="draft-countdown" class="${draftIsOvertime(ds)?'overtime-clock':''}">${draftClockText(ds)}</strong>${currentPickRec&&currentPickRec.originalOwner!==currentPickRec.owner?` · <span class="muted-copy">slot originally ${esc(team(currentPickRec.originalOwner).owner)}</span>`:''}`:'The Commissioner starts the Pre-Season, Rookie and Mid-Season drafts at the correct Roster Cycle stage.';
     const accessNotice=!ds.active?'Draft selections are closed.':!teamLoggedIn()?'<strong>Team Login required.</strong> Sign in as the coach whose franchise is on the clock to submit a pick.':myTurn?`<strong>Your pick is live.</strong> ${esc(team(currentTeam).name)} can submit the current selection.`:`<strong>Watching draft.</strong> You are signed in as ${esc(team(loggedTeamKey()).owner)}; only ${esc(team(currentTeam).owner)} can submit Pick ${currentPick}.`;
@@ -2753,7 +2783,7 @@
       <div class="field-group"><label for="draft-search">Find available player</label><input class="search-input" id="draft-search" value="${esc(draftSearch)}" placeholder="Search player, club or position"></div>
       <div class="draft-search-results" id="draft-search-results">${results.map(p=>`<button class="player-option ${selected?.player===p.player?'selected':''}" data-action="select-draft-player" data-player="${esc(p.player)}"><span><strong>${esc(p.player)}</strong><small>${esc(p.position)} - ${esc(p.club)}${Number(p.average||0)?` - Avg ${Number(p.average).toFixed(1)}`:''}</small></span><span class="money"><strong>${money(p.price||p.startPrice)}</strong><small>${ds.active?'frozen':'price'}</small></span></button>`).join('')||'<div class="empty">No available players match.</div>'}</div>
       <div class="form-grid draft-terms-grid" style="margin-top:14px">${(()=>{const terms=draftTerms(ds);return `<div class="field-group"><span class="field-label" id="draft-terms-label">Contract terms</span><div class="draft-terms" role="group" aria-labelledby="draft-terms-label"><span class="eyebrow">${esc(terms.type==='Rookie Draft'?'Rookie Draft':terms.type+' Draft')}</span><strong>${esc(terms.title)}</strong><small>${esc(terms.detail)} Expires before the ${terms.contractEnd} season.</small></div></div>`;})()}<div class="field-group"><label for="draft-fixed-position">PEGS position for contract</label><select class="select" id="draft-fixed-position" ${selected?'':'disabled'}>${selected?String(selected.position||'').split('/').map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join(''):'<option>Select player first</option>'}</select></div></div>
-      <div id="draft-check-output">${selected?draftCheckOutput(currentTeam,selected,draftTerms(ds).contract,draftTerms(ds).status,myTurn,false,String(selected.position||'').split('/')[0]):'<div class="notice" style="margin-top:16px">Select an available player to run the salary-cap, list-size and positional checks.</div>'}</div></article></section>`;
+      ${myTurn?`<div class="draft-pass-row"><button class="secondary-button" id="pass-draft-pick" type="button">Pass this pick</button><small>No player you want, or no room on your list? Pass and the draft moves to the next pick.</small></div>`:''}<div id="draft-check-output">${selected?draftCheckOutput(currentTeam,selected,draftTerms(ds).contract,draftTerms(ds).status,myTurn,false,String(selected.position||'').split('/')[0]):'<div class="notice" style="margin-top:16px">Select an available player to run the salary-cap, list-size and positional checks.</div>'}</div></article></section>`;
     startDraftTicker();
   }
 
@@ -2764,12 +2794,32 @@
     return action;
   }
 
+  async function handleDraftPass(btn){
+    const state=getDraftState(),key=currentDraftTeam(state),pick=Number(state.currentPick||1);
+    if(!state.active){toast('The draft is closed.');render();return;}
+    if(!teamLoggedIn()||loggedTeamKey()!==key){toast(`It is ${team(key).owner}'s pick.`);return;}
+    // Two taps, so a pass is never an accident.
+    if(btn&&btn.dataset.armed!=='1'){btn.dataset.armed='1';btn.textContent=`Tap again to pass pick ${pick}`;setTimeout(()=>{if(btn.isConnected){btn.dataset.armed='';btn.textContent='Pass this pick';}},5000);return;}
+    try{
+      if(backendConfigured()){
+        const result=await backendFetch('/rest/v1/rpc/pegs_pass_draft_pick',{method:'POST',body:JSON.stringify({p_pick:pick,p_session_id:state.sessionId||''})});
+        if(result?.draft_state)localStorage.setItem(DRAFT_STATE_KEY,JSON.stringify(result.draft_state));
+        if(result?.versions)setStateVersions(result.versions);
+        await syncFromServer().catch(()=>{});void flushNotifications(true);
+      }else{
+        saveDraftState({...state,passes:[...(Array.isArray(state.passes)?state.passes:[]),{pick,team:key,at:new Date().toISOString()}]});
+        const next=advanceDraftLocal('PASSED'),season=Number(state.season||draftSeasonFor(state.type)),dt=normalizedDraftType(state.type);
+        if(!next.active){if(dt==='Pre-Season')setRosterCyclePhase('ROOKIE_DRAFT',{season,reason:'preseason_draft_complete'});else if(dt==='Rookie Draft'){captureScoringSnapshot('Pre-Season',1,season);setRosterCyclePhase('ROSTERS_LOCKED',{season,reason:'rookie_draft_complete'});}else{captureScoringSnapshot('Mid-Season',nextUnfinalizedScoringRound(),season);setRosterCyclePhase('POST_MIDSEASON_LOCKED',{season,reason:'midseason_draft_complete'});}}
+      }
+      draftSelection=null;toast(`Pick ${pick} passed.`);render();
+    }catch(e){toast(e.message||'Could not pass the pick.');}
+  }
   async function handleDraftProposalSubmission() {
     const state=getDraftState(),key=currentDraftTeam(state),pick=Number(state.currentPick||1),p=draftSelection?draftPlayerByName(draftSelection):null;
     if(!state.active){toast('The draft is closed.');render();return;}
     if(!teamLoggedIn()){toast('Team Login required to draft.');return;}
     if(loggedTeamKey()!==key){toast(`It is ${team(key).owner}'s pick.`);return;}
-    const terms=draftTerms(state),contract=terms.contract,status=terms.status,fixedPosition=document.getElementById('draft-fixed-position')?.value||String(p?.position||'').split('/')[0];
+    const terms=draftTerms(state),contract=terms.contract,fixedPosition=document.getElementById('draft-fixed-position')?.value||String(p?.position||'').split('/')[0],status=draftPlacement(key,Number(p?.price||p?.startPrice||0),String(fixedPosition||'').toUpperCase(),terms);
     const checks=validateDraft(key,p,contract,status,fixedPosition);if(!p||!checks.length||!checks.every(c=>c.pass)){toast('That selection is blocked by the league rules.');return;}
     try{
       if(backendConfigured()){
@@ -2801,7 +2851,7 @@
   function transactionRecords(){return [...getCommissionerActions().filter(x=>x.status==='CONFIRMED').map(modernTransactionRecord),...visibleLegacyTransactions().map(legacyTransactionRecord)].sort((a,b)=>String(b.timestamp||'').localeCompare(String(a.timestamp||'')));}
   function transactionPlayers(x){
     if(x._source==='legacy')return [...new Set((x._meta?.players||[]).map(canonicalPlayerName).filter(Boolean))];
-    const a=x._action||{},names=[];if(a.type==='Trade'){for(const m of a.moves||[])names.push(m.player);for(const v of Object.values(a.conditionalDelists||{}))names.push(...(v||[]));}else if(a.type==='Rookie swap')names.push(a.playerIn,a.playerOut);else if(['Rookie elevation','Renewal','Drafted'].includes(a.type))names.push(a.player);else if(a.type==='Delisted')names.push(...(a.players||[a.player]));return [...new Set(names.map(canonicalPlayerName).filter(Boolean))];
+    const a=x._action||{},names=[];if(a.type==='Trade'){for(const m of a.moves||[])names.push(m.player);for(const v of Object.values(a.conditionalDelists||{}))names.push(...(v||[]));}else if(a.type==='Rookie swap')names.push(a.playerIn,a.playerOut);else if(['Rookie elevation','Renewal','Drafted'].includes(a.type))names.push(a.player);else if(a.type==='List reset')names.push(...(a.toField||[]),...(a.toInterchange||[]));else if(a.type==='Delisted')names.push(...(a.players||[a.player]));return [...new Set(names.map(canonicalPlayerName).filter(Boolean))];
   }
   function transactionPickRefs(x){
     if(x._source==='legacy'){
@@ -2946,7 +2996,7 @@
     tb?.addEventListener('change',renderPartnerAssets);bindTradeAssets();tradeValidation();
     submitTrade?.addEventListener('click',async()=>{if(!tradeValidation()){toast('Fix the blocked trade before submitting.');return;}const b=tb.value,assetsA={players:sidePlayers('a'),picks:sidePicks('a')},assetsB={players:sidePlayers('b'),picks:sidePicks('b')},conditionalDelistsA=sideConditionalDelists('a'),conditionalDelistsB=sideConditionalDelists('b');try{await submitProposal({type:'TRADE',phase:phase.value,proposerTeam:myTeam,counterpartyTeam:b,payload:{assetsA,assetsB,conditionalDelistsA,conditionalDelistsB}});toast(`Trade request sent to ${team(b).owner}. Conditional delistings, if any, are locked to this trade.`);renderTransactions();}catch(e){toast(e.message||'Could not submit the trade.');}});
     const ep=document.getElementById('proposal-elevation-player'),epp=document.getElementById('proposal-elevation-position'),ev=document.getElementById('proposal-elevation-validation'),submitElevation=document.getElementById('submit-elevation-proposal');let elevationQuote=null;
-    const validateElevation=()=>{const rows=effectiveRosters()[myTeam]||[],rec=rows.find(r=>r.player===ep?.value),pos=String(epp?.value||'').toUpperCase(),positions=(elevationQuote?.positions||[]).map(x=>String(x).toUpperCase()),used=rookieElevationsUsed(myTeam,elevationSeason,elevationPhase),pending=proposalCache.some(p=>activeProposalStatus(p.status)&&p.type==='ELEVATION'&&p.proposerTeam===myTeam&&elevationYearFor(p.phase,Number(p.payload?.season||elevationSeason))===elevationYearFor(elevationPhase,elevationSeason)),contractTerms=rookieElevationTerms(elevationPhase,elevationSeason),termsOk=Boolean(elevationOpen&&elevationQuote&&rec&&String(rec.contract).toLowerCase()==='rookie'&&Number(elevationQuote.price||0)>0&&positions.includes(pos)&&used<1&&!pending),action=termsOk?{type:'Rookie elevation',status:'CONFIRMED',team:myTeam,player:rec.player,newSalary:Number(elevationQuote.price),newPosition:pos,contractEnd:Number(elevationQuote.contractEnd||contractTerms.contractEnd)}:null,before=effectiveRosters(),after=action?effectiveRosters(action):before,legal=Boolean(action&&rosterIsLegal(after[myTeam]||[])),ok=termsOk&&legal;
+    const validateElevation=()=>{const rows=effectiveRosters()[myTeam]||[],rec=rows.find(r=>r.player===ep?.value),pos=String(epp?.value||'').toUpperCase(),positions=(elevationQuote?.positions||[]).map(x=>String(x).toUpperCase()),used=rookieElevationsUsed(myTeam,elevationSeason,elevationPhase),pending=proposalCache.some(p=>activeProposalStatus(p.status)&&p.type==='ELEVATION'&&p.proposerTeam===myTeam&&elevationYearFor(p.phase,Number(p.payload?.season||elevationSeason))===elevationYearFor(elevationPhase,elevationSeason)),contractTerms=rookieElevationTerms(elevationPhase,elevationSeason),termsOk=Boolean(elevationOpen&&elevationQuote&&rec&&String(rec.contract).toLowerCase()==='rookie'&&Number(elevationQuote.price||0)>0&&positions.includes(pos)&&used<1&&!pending),action=termsOk?{type:'Rookie elevation',status:'CONFIRMED',team:myTeam,player:rec.player,newSalary:Number(elevationQuote.price),newPosition:pos,contractEnd:Number(elevationQuote.contractEnd||contractTerms.contractEnd),listStatus:contractTerms.listStatus}:null,before=effectiveRosters(),after=action?effectiveRosters(action):before,legal=Boolean(action&&rosterIsLegal(after[myTeam]||[])),ok=termsOk&&legal;
       if(!ep?.value){ev.innerHTML='<div class="notice">Select a Rookie contract player to load their confirmed SuperCoach price/position and calculate the salary/position impact.</div>';submitElevation.disabled=true;return false;}
       if(!elevationQuote){submitElevation.disabled=true;return false;}
       ev.innerHTML=`<div class="notice"><strong>Confirmed upgrade terms:</strong> ${money(elevationQuote.price)} · SuperCoach positions ${esc(positions.join('/')||'-')} · ${esc(contractTerms.label)} Main contract · expires before the ${Number(elevationQuote.contractEnd||contractTerms.contractEnd)} season.</div>${rosterImpactTeamHtml(myTeam,before[myTeam]||[],after[myTeam]||[],'After rookie elevation')}<div class="notice"><strong>Price source:</strong> the confirmed ${esc(elevationPhase)} SuperCoach master list — never the old Rookie-contract salary.</div><div class="notice"><strong>Elevation allowance:</strong> ${used} / 1 used for ${elevationSeason}.${pending?' A request is already pending.':''}</div>${!legal?'<div class="notice danger"><strong>Elevation blocked.</strong> The resulting roster would breach a salary, list or Field-position rule.</div>':''}`;submitElevation.disabled=!ok;return ok;};
@@ -3076,10 +3126,31 @@
   function reverseLadderOrder(){
     return [...effectiveLadder()].sort((a,b)=>Number(b.position||0)-Number(a.position||0)).map(r=>r.team).filter(k=>teamMap[k]);
   }
-  function preSeasonDraftOrder(){
-    const setup=activeSeasonSetup();
-    if(setup?.preSeasonDraftOrder?.length)return setup.preSeasonDraftOrder.filter(k=>teamMap[k]);
-    return [...D.ladder].sort((a,b)=>Number(b.position||0)-Number(a.position||0)).map(r=>r.team).filter(k=>teamMap[k]);
+  function finalsAdjustedDraftOrder(){
+    const ladder=[...effectiveLadder()].sort((a,b)=>Number(a.position||0)-Number(b.position||0)).map(r=>r.team).filter(k=>teamMap[k]);
+    for(const t of D.teams||[])if(!ladder.includes(t.key))ladder.push(t.key);
+    const finals=effectiveFinals().filter(f=>f.home&&f.away);
+    const winnerOf=f=>{if(!f)return null;if(f.winner)return f.winner;const h=Number(f.homeScore),a=Number(f.awayScore);return Number.isFinite(h)&&Number.isFinite(a)&&h!==a?(h>a?f.home:f.away):null;};
+    const loserOf=f=>{const w=winnerOf(f);return w?(w===f.home?f.away:f.home):null;};
+    const find=(re,i)=>finals.find(f=>re.test(String(f.label||'')))||finals[i];
+    const ef=find(/elimination/i,1),pf=find(/preliminary/i,2),gf=find(/grand/i,3);
+    const knockedOut=[loserOf(ef),loserOf(pf),loserOf(gf),winnerOf(gf)].filter(Boolean);
+    const finalists=new Set([...finals.flatMap(f=>[f.home,f.away]),...knockedOut]);
+    const nonFinalists=ladder.filter(k=>!finalists.has(k)).reverse(),undecided=ladder.filter(k=>finalists.has(k)&&!knockedOut.includes(k)).reverse();
+    return [...nonFinalists,...undecided,...knockedOut];
+  }
+  // A stored order is kept when it was built this way, or once that draft has begun.
+  function storedPreSeasonOrder(setup){
+    if(!setup||String(setup.status||'').toUpperCase()==='COMPLETE'||!setup.preSeasonDraftOrder?.length)return null;
+    const ds=getDraftState(),season=Number(setup.season),started=getCommissionerActions().some(a=>a.type==='Drafted'&&a.status==='CONFIRMED'&&normalizedDraftType(a.phase)==='Pre-Season'&&Number(a.draftSeason||a.season)===season)||(normalizedDraftType(ds.type||'')==='Pre-Season'&&Number(ds.season)===season&&Boolean(ds.active||ds.endedAt));
+    return setup.preSeasonDraftOrderBasis==='FINALS'||started?setup.preSeasonDraftOrder.filter(k=>teamMap[k]):null;
+  }
+  function preSeasonDraftOrder(){return storedPreSeasonOrder(getSeasonSetup())||finalsAdjustedDraftOrder();}
+  // Tell the server who originally owns each pick (picks already traded are kept).
+  async function rebaseDraftPicks(types){
+    if(!backendConfigured())return null;
+    const picks=types.flatMap(t=>draftPickLedger(t)).map(p=>({id:p.id,type:p.type,season:p.season,pick:p.pick,round:p.round,originalOwner:p.originalOwner}));
+    return commissionerRpc('pegs_set_pick_base',{p_picks:picks});
   }
   function draftLadderOrder(type){ return ['Pre-Season','Rookie Draft'].includes(normalizedDraftType(type))?preSeasonDraftOrder():reverseLadderOrder(); }
   function draftPickRef(type,pick,season=draftSeasonFor(type)){
@@ -3177,12 +3248,12 @@
       const x=p.payload||{},players=x.players||[],action={type:'Delisted',status:'CONFIRMED',team:p.proposerTeam,players},rosters=effectiveRosters(action);return `<div class="notice"><strong>Players to remove:</strong> ${esc(players.join(', '))}</div>`+capReadout(p.proposerTeam,rosters)+commissionerProjectedRosterHtml(p.proposerTeam);
     }
     if(p.type==='ELEVATION'){
-      const x=p.payload||{},phase=normalizedDraftType(p.phase||'Pre-Season'),season=Number(x.season||elevationSeasonFor(phase)),terms=rookieElevationTerms(phase,season),master=currentSupercoachPlayer(x.player,phase),price=Number(master?.price||x.newSalary||0),positions=positionChoices(master?.position||''),chosen=String(x.position||'').toUpperCase(),action={type:'Rookie elevation',status:'CONFIRMED',team:p.proposerTeam,player:x.player,newSalary:price,newPosition:chosen,contractEnd:terms.contractEnd},before=effectiveRosters(),after=effectiveRosters(action);
+      const x=p.payload||{},phase=normalizedDraftType(p.phase||'Pre-Season'),season=Number(x.season||elevationSeasonFor(phase)),terms=rookieElevationTerms(phase,season),master=currentSupercoachPlayer(x.player,phase),price=Number(master?.price||x.newSalary||0),positions=positionChoices(master?.position||''),chosen=String(x.position||'').toUpperCase(),action={type:'Rookie elevation',status:'CONFIRMED',team:p.proposerTeam,player:x.player,newSalary:price,newPosition:chosen,contractEnd:terms.contractEnd,listStatus:terms.listStatus},before=effectiveRosters(),after=effectiveRosters(action);
       return `<div class="notice"><strong>Upgrade terms:</strong> ${esc(x.player||'')} · ${money(x.oldSalary||0)} → ${money(price)} · ${esc(x.oldPosition||'')} → ${esc(chosen)} · ${esc(terms.label)} Main contract · expires before ${terms.contractEnd}</div><div class="notice"><strong>Confirmed SuperCoach source:</strong> ${esc(phase)} master list · eligible ${esc(positions.join('/')||'-')}. The Rookie-contract salary/position is not carried into the Main contract.</div>${rosterImpactTeamHtml(p.proposerTeam,before[p.proposerTeam]||[],after[p.proposerTeam]||[],'After rookie elevation')}<div class="notice elevation-used-notice"><strong>Elevations used for ${elevationYearFor(phase,season)}:</strong> ${rookieElevationsUsed(p.proposerTeam,season,phase)} / 1 before this request.</div>${commissionerProjectedRosterHtml(p.proposerTeam)}`;
     }
     if(p.type==='RENEWAL'){
       const x=p.payload||{},season=Number(x.season||rosterCycleState().season||currentSeason()),rows=effectiveRosters()[p.proposerTeam]||[],rec=rows.find(r=>canonicalPlayerName(r.player)===canonicalPlayerName(x.player)),sc=currentSupercoachPlayer(x.player,'Pre-Season'),positions=positionChoices(sc?.position||''),chosen=String(x.position||'').toUpperCase(),price=Number(sc?.price||0),action={type:'Renewal',status:'CONFIRMED',team:p.proposerTeam,player:x.player,newSalary:price,newPosition:chosen,contractEnd:season+2},after=effectiveRosters(action);
-      return `<div class="notice"><strong>Renewal terms:</strong> ${esc(x.player||'')} · ${money(rec?.salary||x.oldSalary||0)} → ${money(price)} · ${esc(rec?.position||x.oldPosition||'')} → ${esc(chosen)} · new 2-year Main contract · next renewal due before ${season+2}</div><div class="notice"><strong>Confirmed SuperCoach source:</strong> Preseason master list · eligible ${esc(positions.join('/')||'-')}. Approval may temporarily leave the roster over a cap/list limit; the roster must be legal before the window can close.</div>${rosterImpactTeamHtml(p.proposerTeam,rows,after[p.proposerTeam]||[],'After contract renewal')}${commissionerProjectedRosterHtml(p.proposerTeam)}`;
+      return `<div class="notice"><strong>Renewal terms:</strong> ${esc(x.player||'')} · ${money(rec?.salary||x.oldSalary||0)} → ${money(price)} · ${esc(rec?.position||x.oldPosition||'')} → ${esc(chosen)} · new 3-year Main contract · next renewal due before ${season+3}</div><div class="notice"><strong>Confirmed SuperCoach source:</strong> Preseason master list · eligible ${esc(positions.join('/')||'-')}. Approval may temporarily leave the roster over a cap/list limit; the roster must be legal before the window can close.</div>${rosterImpactTeamHtml(p.proposerTeam,rows,after[p.proposerTeam]||[],'After contract renewal')}${commissionerProjectedRosterHtml(p.proposerTeam)}`;
     }
     if(p.type==='DRAFT_PICK'){
       const x=p.payload||{},pl={player:x.player,club:x.club||'',position:x.position||'',price:Number(x.salary||0),startPrice:Number(x.salary||0)},checks=validateDraft(p.proposerTeam,pl,x.contract||'Main',x.listStatus||'Field',x.position||'');
@@ -3216,9 +3287,10 @@
       const fmt=v=>[...(v.players||[]),...(v.picks||[]).map(n=>pickLabel(n,phase))].join(', ')||'No assets',fmtDelists=names=>names.length?` · conditional delist ${names.join(', ')}`:'',pickTransfers=[...buildPickTransfers(p.proposerTeam,p.counterpartyTeam,a.picks||[],phase),...buildPickTransfers(p.counterpartyTeam,p.proposerTeam,b.picks||[],phase)];
       action={...test,teamA:p.proposerTeam,teamB:p.counterpartyTeam,phase,season:currentSeason(),effectiveFromRound:nextUnfinalizedScoringRound(),timestamp:new Date().toISOString(),picks:{[p.proposerTeam]:a.picks||[],[p.counterpartyTeam]:b.picks||[]},pickTransfers,detail:`${phase}: ${team(p.proposerTeam).owner} sends ${fmt(a)}${fmtDelists(da)} · ${team(p.counterpartyTeam).owner} sends ${fmt(b)}${fmtDelists(db)}`};
     }else if(p.type==='SWAP'){
-      const x=p.payload||{},used=visibleLegacyTransactions().filter(v=>v.type==='Rookie swap'&&v.team===p.proposerTeam).length+getCommissionerActions().filter(v=>v.type==='Rookie swap'&&v.team===p.proposerTeam&&v.status==='CONFIRMED').length,rows=effectiveRosters()[p.proposerTeam]||[],pin=rows.find(r=>r.player===x.playerIn),choices=positionChoices(pin?.position||'');
+      const x=p.payload||{},used=swapsUsed(p.proposerTeam),rows=effectiveRosters()[p.proposerTeam]||[],pin=rows.find(r=>r.player===x.playerIn),choices=positionChoices(pin?.position||'');
       const fieldPosition=String(x.fieldPosition||pin?.position||'').toUpperCase();if(!pin||!choices.includes(fieldPosition)){return {error:'Swap approval blocked: choose a valid PEGS Field position for the incoming player.'};}
-      action={type:'Rookie swap',status:'CONFIRMED',team:p.proposerTeam,playerIn:x.playerIn,playerOut:x.playerOut,playerInPosition:fieldPosition,season:currentSeason(),effectiveFromRound:nextUnfinalizedScoringRound(),timestamp:new Date().toISOString(),detail:`${x.playerIn} → Field (${fieldPosition}); ${x.playerOut} → Interchange`};const rosters=effectiveRosters(action);if(used>=D.rules.maxSwaps||!rosterIsLegal(rosters[p.proposerTeam]||[])){return {error:'Swap approval blocked by current roster rules or swap limit.'};}
+      const pout=rows.find(r=>r.player===x.playerOut);if(!pout||String(pout.position||'').toUpperCase()!==fieldPosition){return {error:`Swap approval blocked: swaps are like-for-like, and ${x.playerOut||'the Field player'} doesn't play ${fieldPosition}.`};}
+      action={type:'Rookie swap',status:'CONFIRMED',team:p.proposerTeam,playerIn:x.playerIn,playerOut:x.playerOut,playerInPosition:fieldPosition,season:swapSeason(),effectiveFromRound:nextUnfinalizedScoringRound(),timestamp:new Date().toISOString(),detail:`${x.playerIn} → Field (${fieldPosition}); ${x.playerOut} → Interchange`};const rosters=effectiveRosters(action);if(used>=D.rules.maxSwaps||!rosterIsLegal(rosters[p.proposerTeam]||[])){return {error:'Swap approval blocked by current roster rules or swap limit.'};}
     }else if(p.type==='DELIST'){
       const x=p.payload||{},players=[...new Set((x.players||[]).filter(Boolean))],rows=effectiveRosters()[p.proposerTeam]||[],owned=new Set(rows.map(r=>r.player));if(!players.length||!players.every(name=>owned.has(name))){return {error:'Delisting approval blocked: one or more players are no longer owned by this team.'};}action={type:'Delisted',status:'CONFIRMED',team:p.proposerTeam,phase:p.phase||'',season:currentSeason(),effectiveFromRound:nextUnfinalizedScoringRound(),players,timestamp:new Date().toISOString(),detail:`${p.phase||'Delisting'}: ${players.join(', ')}`};
     }else if(p.type==='ELEVATION'){
@@ -3226,7 +3298,7 @@
       if(!rec||String(rec.contract||'').toLowerCase()!=='rookie'){return {error:'Rookie elevation approval blocked: that player is no longer on a Rookie contract for this franchise.'};}
       if(!master||price<=0||!positions.length){return {error:`Rookie elevation approval blocked: ${x.player||'this player'} has no confirmed ${phase} SuperCoach price/position.`};}
       if(!positions.includes(chosen)){return {error:`Rookie elevation approval blocked: ${chosen||'the selected position'} is not eligible in the confirmed ${phase} SuperCoach list.`};}
-      action={type:'Rookie elevation',status:'CONFIRMED',team:p.proposerTeam,player:rec.player,oldSalary:Number(rec.salary||0),newSalary:price,oldPosition:rec.position||'',newPosition:chosen,contractEnd:terms.contractEnd,contractTermYears:terms.years,season,phase,timestamp:new Date().toISOString(),detail:`${rec.player}: Rookie → Main (${money(rec.salary||0)} → ${money(price)}) · ${chosen} · ${terms.label} contract`};
+      action={type:'Rookie elevation',status:'CONFIRMED',team:p.proposerTeam,player:rec.player,oldSalary:Number(rec.salary||0),newSalary:price,oldPosition:rec.position||'',newPosition:chosen,contractEnd:terms.contractEnd,contractTermYears:terms.years,...(terms.listStatus?{listStatus:terms.listStatus}:{}),season,phase,timestamp:new Date().toISOString(),detail:`${rec.player}: Rookie → Main (${money(rec.salary||0)} → ${money(price)}) · ${chosen} · ${terms.label} contract`};
       const rosters=effectiveRosters(action);if(!rosterIsLegal(rosters[p.proposerTeam]||[])){return {error:'Rookie elevation approval blocked by the current salary, list or Field-position rules.'};}
     }else if(p.type==='RENEWAL'){
       const x=p.payload||{},phase=normalizedDraftType(p.phase||'Pre-Season'),season=Number(x.season||rosterCycleState().season||currentSeason()),rows=effectiveRosters()[p.proposerTeam]||[],rec=rows.find(r=>canonicalPlayerName(r.player)===canonicalPlayerName(x.player)),master=currentSupercoachPlayer(x.player,'Pre-Season'),positions=positionChoices(master?.position||''),chosen=String(x.position||'').toUpperCase(),price=Number(master?.price||0);
@@ -3234,7 +3306,7 @@
       if(!rec||String(rec.contract||'').toLowerCase()!=='main'||Number(rec.contractEnd||0)>season){return {error:'Renewal approval blocked: that Main contract is no longer due for renewal.'};}
       if(!master||price<=0||!positions.length){return {error:`Renewal approval blocked: ${x.player||'this player'} has no confirmed Preseason SuperCoach price/position.`};}
       if(!positions.includes(chosen)){return {error:`Renewal approval blocked: ${chosen||'the selected position'} is not eligible in the confirmed Preseason SuperCoach list.`};}
-      action={type:'Renewal',status:'CONFIRMED',team:p.proposerTeam,player:rec.player,oldSalary:Number(rec.salary||0),newSalary:price,oldPosition:rec.position||'',newPosition:chosen,oldContractEnd:Number(rec.contractEnd||0),contractEnd:season+2,contractTermYears:2,season,phase:'Pre-Season',timestamp:new Date().toISOString(),detail:`${rec.player}: renewed at ${money(price)} · ${chosen} · 2-year Main contract · next renewal before ${season+2}`};
+      action={type:'Renewal',status:'CONFIRMED',team:p.proposerTeam,player:rec.player,oldSalary:Number(rec.salary||0),newSalary:price,oldPosition:rec.position||'',newPosition:chosen,oldContractEnd:Number(rec.contractEnd||0),contractEnd:season+3,contractTermYears:3,season,phase:'Pre-Season',timestamp:new Date().toISOString(),detail:`${rec.player}: renewed at ${money(price)} · ${chosen} · 2-year Main contract · next renewal before ${season+2}`};
     }else if(p.type==='DRAFT_PICK'){
       const x=p.payload||{},pl={player:x.player,club:x.club||'',position:x.position||'',price:Number(x.salary||0),startPrice:Number(x.salary||0)},checks=validateDraft(p.proposerTeam,pl,x.contract||'Main',x.listStatus||'Field',x.position||'');if(!checks.length||!checks.every(c=>c.pass)){return {error:'Draft pick approval blocked by current roster rules.'};}action={type:'Drafted',status:'CONFIRMED',phase:p.phase||'Draft',draftSeason:Number(x.draftSeason||getDraftState().season||D.meta.season),sessionId:x.sessionId||'',pick:Number(x.pick||0),team:p.proposerTeam,player:x.player,position:x.position||'',club:x.club||'',contract:x.contract||'Main',listStatus:x.listStatus||'Field',salary:Number(x.salary||0),timestamp:new Date().toISOString(),detail:`${p.phase||'Draft'} pick ${Number(x.pick||0)}: ${x.player} (${x.position||''}) · ${money(x.salary||0)}`};
     }
@@ -3556,6 +3628,18 @@
     const official=effectiveRosters(),cycle=rosterCycleState(),target=Number(cycle.season||currentSeason()),preseason=String(cycle.phase||'').startsWith('PRESEASON'),illegal=(D.teams||[]).filter(t=>!rosterIsLegal(official[t.key]||[])),expired=preseason?(D.teams||[]).flatMap(t=>(official[t.key]||[]).filter(r=>String(r.contract||'').toLowerCase()==='main'&&Number(r.contractEnd||0)>0&&Number(r.contractEnd)<=target).map(r=>({teamKey:t.key,owner:t.owner,player:r.player,contractEnd:Number(r.contractEnd||0)}))):[];
     return {official,illegal,expired,ready:illegal.length===0&&expired.length===0};
   }
+  function retiredRosterPlayers(){
+    const cycle=rosterCycleState(),phase=rosterCyclePhaseWindow(cycle.phase);if(!phase)return [];
+    const r=playerMasterReadiness(phase,cycle.season);if(!r.match||!r.master)return [];
+    const gone=normalizedPlayerIdentity(r.master.identity).notOnList,rosters=effectiveRosters(),out=[];
+    for(const t of D.teams||[]){const players=(rosters[t.key]||[]).filter(p=>gone[canonicalPlayerName(p.player)]).map(p=>p.player);if(players.length)out.push({teamKey:t.key,owner:t.owner,players});}
+    return out;
+  }
+  function retiredRosterHtml(){
+    const groups=retiredRosterPlayers();if(!groups.length)return '';
+    const count=groups.reduce((n,g)=>n+g.players.length,0);
+    return `<section class="notice amber retired-players"><div><strong>${count} rostered player${count===1?' is':'s are'} no longer on an AFL list.</strong> Players who retire (or are delisted by their club) are delisted from PEGS. Confirm before closing the window.</div><ul class="diff-list">${groups.map(g=>`<li class="remove">${esc(g.owner)}: ${esc(g.players.join(', '))}</li>`).join('')}</ul><div class="button-row"><button class="secondary-button" id="delist-retired-players" type="button">Review and delist</button></div></section>`;
+  }
   function rosterWindowLeagueReadinessHtml(){
     const {official,illegal:officialIllegal,expired}=rosterWindowOfficialReadiness();
     const cards=(D.teams||[]).map(t=>{
@@ -3654,7 +3738,7 @@
       <div class="admin-kpi-strip roster-cycle-kpis"><div><span>Trade submissions</span><strong>${isWindow?'OPEN':'CLOSED'}</strong></div><div><span>Delistings</span><strong>${isWindow?'OPEN':'CLOSED'}</strong></div><div><span>Rookie elevations</span><strong>${isWindow?'OPEN':'CLOSED'}</strong></div><div><span>Unresolved requests</span><strong>${pending.length}</strong></div></div>
       <div class="roster-cycle-action-card ${isWindow?'open':'locked'}"><div><span class="eyebrow">Current Commissioner action</span><h3>${listPending?'Confirm the current SuperCoach player universe':isWindow?`Manage ${windowPhase} list period`:phase.includes('DRAFT')?'Complete the draft':'No roster action required'}</h3><p>${listPending?'Roster movements remain closed until a complete 18-club SuperCoach list is captured and confirmed. Once confirmed, PEGS opens the roster window and uses that exact list for current renewal prices and the eventual draft pool.':isWindow?`List management is controlled together. ${pending.length?`${pending.length} unresolved request${pending.length===1?' remains':'s remain'} before the window can close.`:'There are no unresolved requests. PEGS will also verify every official roster is legal before allowing the window to close.'}`:phase==='PRESEASON_DRAFT'?'The Rookie Draft follows immediately after the Pre-Season Draft. The season remains locked until both are complete.':phase==='ROOKIE_DRAFT'?'Complete the Rookie Draft to capture the preseason scoring roster and unlock Season activation. There is no mid-season Rookie Draft.':phase==='MIDSEASON_DRAFT'?`Round ${nextRound} stays locked until this draft is ended.`:phase==='ROSTERS_LOCKED'?`Normal scoring continues. After Round ${mid}, a fresh SuperCoach master list must be confirmed before mid-season list management opens.`:phase==='POST_MIDSEASON_LOCKED'?'No further trades, delistings or elevations are available this season.':phase==='FINALS'?'No roster changes are available during finals.':'PEGS will surface the next action automatically.'}</p>${pending.length?`<div class="notice amber"><strong>${pending.length} unresolved:</strong> approve, reject or resolve these requests before the roster window can close.</div>`:''}</div><div class="roster-cycle-action-buttons">${action}${pending.length?'<button class="secondary-button" id="go-cycle-approvals">Review requests</button>':''}</div></div>
       ${listPending?playerMasterGateHtml(cycle):(isWindow?openWindowNameCheckHtml(cycle):'')}
-      ${isWindow?rosterWindowLeagueReadinessHtml():''}
+      ${isWindow?retiredRosterHtml()+rosterWindowLeagueReadinessHtml():''}
       <div class="roster-cycle-rule-grid"><article><span class="eyebrow">Preseason</span><strong>SC list → Window → Pre-Season Draft → Rookie Draft → Lock</strong><p>The current SuperCoach list is confirmed before list management opens. At window close, PEGS reconciles that same list and freezes all UNLISTED players as the draft pool.</p></article><article><span class="eyebrow">Mid-season</span><strong>Round ${mid} → SC list → Window → Mid-Season Draft → Round ${nextRound}</strong><p>A fresh current-price SuperCoach list is required at the scheduled break. There is no mid-season Rookie Draft.</p></article><article><span class="eyebrow">After mid-season</span><strong>Locked through finals</strong><p>Once the Mid-Season Draft finishes, the roster stays locked through the rest of the season and finals.</p></article></div>
       <div class="notice" style="margin-top:14px"><strong>Interchange Requests:</strong> these remain available from the Teams page under the existing Commissioner approval and roster checks; they are not part of the trade/delist/elevation list window.</div>`;
     } else if(commissionerTab==='approvals'){
@@ -3789,6 +3873,25 @@
         }catch(err){toast(err.message||'Could not confirm the SuperCoach player list.');}
         render();renderCommissionerControls();
       });
+      document.getElementById('delist-retired-players')?.addEventListener('click',async()=>{
+        const cycle=rosterCycleState(),phase=rosterCyclePhaseWindow(cycle.phase);if(!phase)return;
+        await reviewFlow({
+          title:'Delist players no longer on an AFL list',
+          intro:'These players are not on the confirmed SuperCoach list, so they have retired or been delisted by their AFL club. Rule 4.3: they are delisted from PEGS.',
+          checks:async()=>{const g=retiredRosterPlayers();return [{ok:g.length>0,label:'Players to delist',detail:g.length?'':'Nothing to delist any more.'}];},
+          preview:async()=>`<ul class="diff-list">${retiredRosterPlayers().map(g=>`<li class="remove">${esc(g.owner)}: ${esc(g.players.join(', '))}</li>`).join('')}</ul><p>If a player is listed by mistake, undo “Not on an AFL list” in the name check instead.</p>`,
+          confirmLabel:'Delist these players',
+          run:async()=>{
+            const out=await officialChange({label:'Players no longer on an AFL list delisted',audit:'RETIRED_DELISTED',detail:{phase,season:cycle.season}},()=>{
+              const groups=retiredRosterPlayers(),now=new Date().toISOString();
+              for(const g of groups)addCommissionerAction({type:'Delisted',status:'CONFIRMED',team:g.teamKey,players:g.players,phase,season:Number(cycle.season),reason:'NOT_ON_AFL_LIST',timestamp:now,detail:`Not on an AFL list (retired or delisted by their club): ${g.players.join(', ')}`});
+              return groups.reduce((n,g)=>n+g.players.length,0);
+            });
+            return {message:`${out.result} player${out.result===1?'':'s'} delisted.`,undo:out.undo};
+          }
+        });
+        render();renderCommissionerControls();
+      });
       document.getElementById('close-roster-window')?.addEventListener('click',async()=>{
         const cycle=rosterCycleState(),phase=rosterCyclePhaseWindow(cycle.phase);if(!phase)return;
         const pending=rosterCyclePending(phase);
@@ -3801,6 +3904,7 @@
             const readiness=rosterWindowOfficialReadiness(),illegal=readiness.illegal||[],expired=readiness.expired||[],still=rosterCyclePending(phase);
             return [
               {ok:!still.length,label:'Every request is decided',detail:still.length?`${still.length} still waiting – see Requests.`:''},
+              (()=>{const gone=retiredRosterPlayers();return {ok:!gone.length,label:'Players no longer on an AFL list are delisted',detail:gone.length?gone.map(g=>`${g.owner}: ${g.players.join(', ')}`).join(' · ')+' – use “Review and delist”.':''};})(),
               {ok:!expired.length,label:'Every expired Main contract is renewed or delisted',detail:expired.length?expired.slice(0,6).map(x=>`${x.owner}: ${x.player}`).join(', ')+(expired.length>6?'…':''):''},
               {ok:!illegal.length,label:'Every team is within the rules',detail:illegal.length?`${illegal.map(t=>t.owner).join(', ')} must get back under the caps first.`:''}
             ];
@@ -3864,7 +3968,7 @@
       document.getElementById('opening-round-map')?.addEventListener('change',()=>{analysed=readOpeningRoundMapping(analysed);renderSeasonAnalysis();});
       document.getElementById('generate-pegs-fixture')?.addEventListener('click',()=>{const regular=Math.max(4,Number(document.getElementById('season-regular-rounds')?.value||20)),fixtures=generatePegsFixture(regular);document.getElementById('pegs-fixture-csv').value=pegsFixtureCsv(fixtures);analysed={...analysed,pegsFixtures:fixtures};document.getElementById('pegs-fixture-preview').innerHTML=seasonFixturePreview(fixtures);renderSeasonAnalysis();toast(`${regular}-round PEGS H2H fixture generated.`);});
       document.getElementById('pegs-fixture-csv')?.addEventListener('input',e=>{const fixtures=parsePegsFixtureCsv(e.target.value);analysed={...analysed,pegsFixtures:fixtures};document.getElementById('pegs-fixture-preview').innerHTML=seasonFixturePreview(fixtures);renderSeasonAnalysis();});
-      document.getElementById('save-season-progress')?.addEventListener('click',officialHandler({label:'Season setup saved',audit:'SEASON_SAVED'},()=>{let base=analyse();base=readOpeningRoundMapping(base);const fixtures=currentPegsFixtures(),regular=Number(base.pegsRegularRounds||20),prior=getSeasonSetup(),priorOrder=(prior?.preSeasonDraftOrder?.length?prior.preSeasonDraftOrder:[...D.ladder].sort((a,b)=>Number(b.position||0)-Number(a.position||0)).map(r=>r.team)),value={...base,active:false,status:'SETUP',currentRound:1,completedThroughRound:0,pegsFixtures:fixtures,finals:seasonFinalsForRegularRounds(regular,base.finals?.bracket||null),preSeasonDraftOrder:priorOrder,updatedAt:new Date().toISOString()};saveSeasonSetup(value);toast(`${value.season} Season Setup progress saved. You can leave this tab and come back without losing anything.`);}));
+      document.getElementById('save-season-progress')?.addEventListener('click',officialHandler({label:'Season setup saved',audit:'SEASON_SAVED'},()=>{let base=analyse();base=readOpeningRoundMapping(base);const fixtures=currentPegsFixtures(),regular=Number(base.pegsRegularRounds||20),prior=getSeasonSetup(),priorOrder=(storedPreSeasonOrder(prior)||finalsAdjustedDraftOrder()),value={...base,active:false,status:'SETUP',currentRound:1,completedThroughRound:0,pegsFixtures:fixtures,finals:seasonFinalsForRegularRounds(regular,base.finals?.bracket||null),preSeasonDraftOrder:priorOrder,preSeasonDraftOrderBasis:'FINALS',updatedAt:new Date().toISOString()};saveSeasonSetup(value);toast(`${value.season} Season Setup progress saved. You can leave this tab and come back without losing anything.`);}));
       document.getElementById('save-season-setup')?.addEventListener('click',async()=>{
         let base=analyse();base=readOpeningRoundMapping(base);const fixtures=currentPegsFixtures(),regular=Number(base.pegsRegularRounds||20),wasActive=Boolean(base.active);
         await reviewFlow({
@@ -3873,7 +3977,7 @@
           preview:async()=>`<p><strong>${base.season}</strong>: ${regular} head-to-head rounds, then finals in Rounds ${regular+1}–${regular+3}. Mid-season break after Round ${base.midSeasonDraftAfterRound}.</p>${wasActive?'':'<p>Round 1 opens for scoring straight away.</p>'}`,
           confirmLabel:wasActive?'Save settings':'Activate the season',
           run:async()=>{
-            const out=await officialChange({label:wasActive?`${base.season} season settings saved`:`${base.season} season activated`,audit:'SEASON_ACTIVATED',detail:{season:base.season}},()=>{const prior=getSeasonSetup(),priorOrder=(prior?.preSeasonDraftOrder?.length?prior.preSeasonDraftOrder:[...D.ladder].sort((a,b)=>Number(b.position||0)-Number(a.position||0)).map(r=>r.team)),value={...base,active:true,status:'ACTIVE',currentRound:wasActive?Number(base.currentRound||1):1,completedThroughRound:wasActive?Number(base.completedThroughRound||0):0,pegsFixtures:fixtures,finals:seasonFinalsForRegularRounds(regular,wasActive?base.finals?.bracket:null),preSeasonDraftOrder:priorOrder,updatedAt:new Date().toISOString()};saveSeasonSetup(value);setRosterCyclePhase('ROSTERS_LOCKED',{season:value.season,reason:'season_activated'});return value;});
+            const out=await officialChange({label:wasActive?`${base.season} season settings saved`:`${base.season} season activated`,audit:'SEASON_ACTIVATED',detail:{season:base.season}},()=>{const prior=getSeasonSetup(),priorOrder=(storedPreSeasonOrder(prior)||finalsAdjustedDraftOrder()),value={...base,active:true,status:'ACTIVE',currentRound:wasActive?Number(base.currentRound||1):1,completedThroughRound:wasActive?Number(base.completedThroughRound||0):0,pegsFixtures:fixtures,finals:seasonFinalsForRegularRounds(regular,wasActive?base.finals?.bracket:null),preSeasonDraftOrder:priorOrder,preSeasonDraftOrderBasis:'FINALS',updatedAt:new Date().toISOString()};saveSeasonSetup(value);setRosterCyclePhase('ROSTERS_LOCKED',{season:value.season,reason:'season_activated'});return value;});
             const pill=document.getElementById('season-pill-year');if(pill)pill.textContent=String(out.result.season);
             return {message:`${out.result.season} season ${wasActive?'settings saved':'activated'}.`,undo:out.undo};
           }
@@ -3896,6 +4000,7 @@
           confirmLabel:'Start the draft',
           run:async()=>{
             await syncServerAuthority();
+            await rebaseDraftPicks([type]);
             const out=await officialChange({label:`${type} draft started`,audit:'DRAFT_STARTED',detail:{type}},()=>{const pool=draftPoolRecord(),season=draftSeasonFor(type),ladderSnapshot=draftLadderOrder(type),picks=draftPickLedger(type,{ladderOrder:ladderSnapshot}),order=picks.map(p=>p.owner),now=new Date().toISOString(),value={active:true,type,season,rounds:draftRoundsFor(type),timerSeconds:180,currentIndex:0,currentPick:1,ladderSnapshot,baseOrder:picks.map(p=>p.originalOwner),picks,order,poolSessionId:pool.session_id,sessionId:'draft-'+Date.now(),startedAt:now,pickStartedAt:now,updatedAt:now,reorders:[]};saveDraftState(value);void logCommissioner('DRAFT_STARTED','draft',value.sessionId,{type,season,poolSessionId:pool.session_id,playerCount:pool.player_count});return value;});
             return {message:`The ${out.result.season} ${out.result.type} draft is live. Pick 1 has 3 minutes.`,undo:out.undo};
           }
@@ -3986,7 +4091,7 @@
   //  * League history is individual records replayed in the order things
   //    happened; the server rebuilds every roster itself.
   // =====================================================================
-  const APP_VERSION = '15.0.6';
+  const APP_VERSION = '15.0.7';
   const STATE_VERSIONS_KEY = 'pegs-state-versions-v15';
   const HISTORY_HEAD_KEY = 'pegs-history-head-v15';
   const RESULTS_VERSIONS_KEY = 'pegs-results-versions-v15';
@@ -4824,8 +4929,8 @@
   // ---- Activity: who changed what, in plain words ----------------------------
   const ACTIVITY_GROUPS={
     requests:['PROPOSAL_APPROVED','PROPOSAL_REJECTED','LEAGUE_CHANGE','CHANGE_UNDONE'],
-    moves:['LEGACY_TRANSACTION_REVERSED','PRESEASON_ROOKIES_AUTO_DELISTED','TRANSACTION_REVERSED'],
-    draft:['DRAFT_PICK_CONFIRMED','DRAFT_PICK_PUSHED_BACK','DRAFT_POOL_BUILT','DRAFT_STARTED','DRAFT_ENDED'],
+    moves:['LEGACY_TRANSACTION_REVERSED','PRESEASON_ROOKIES_AUTO_DELISTED','TRANSACTION_REVERSED','RETIRED_DELISTED'],
+    draft:['DRAFT_PICK_CONFIRMED','DRAFT_PICK_PASSED','DRAFT_PICK_PUSHED_BACK','DRAFT_POOL_BUILT','DRAFT_STARTED','DRAFT_ENDED'],
     rounds:['ROUND_FINALIZED','ROUND_REOPENED','ROUND_CORRECTED','SCORE_CORRECTED','SCORE_CORRECTION_REMOVED','SELECTION_CORRECTED'],
     season:['SEASON_CLOSED','SEASON_ACTIVATED','SEASON_SAVED','SEASON_DEACTIVATED','WINDOW_CLOSED','WINDOW_OPENED','PLAYER_MASTER_CONFIRMED','PLAYER_MASTER_SEASON_ATTESTED','FINALS_SEEDED','FIGUREHEAD_CHANGED'],
     backups:['BACKUP_CREATED','BACKUP_RESTORED','BACKUP_BASELINE_REPLACED'],
@@ -4841,6 +4946,7 @@
       case 'PROPOSAL_REJECTED':return `${who} declined ${t(d.proposer)}’s ${String(d.type||'request').toLowerCase()} request${d.note?` (“${d.note}”)`:''}`;
       case 'CHANGE_UNDONE':return `${who} undid: ${d.action?.detail||d.label||'a change'}${d.reason&&d.reason!=='Undo'?` – ${d.reason}`:''}`;
       case 'DRAFT_PICK_CONFIRMED':return `${t(a.team)||who} drafted ${d.player} with pick ${d.pick} (${d.phase})`;
+      case 'DRAFT_PICK_PASSED':return `${t(a.team)||who} passed pick ${d.pick} (${d.phase})`;
       case 'DRAFT_PICK_PUSHED_BACK':return `${who} pushed ${t(d.lateTeam)}’s overdue pick ${d.pick} back`;
       case 'ROUND_FINALIZED':return `${who} finalised Round ${String(a.entityId||'').split(':')[1]||''}${d.forced?' (with the game check overridden)':''}`;
       case 'ROUND_REOPENED':return `${who} reopened Round ${String(a.entityId||'').split(':')[1]||''}${d.reason?` – ${d.reason}`:''}`;
@@ -5085,6 +5191,7 @@
     const routeBtn=e.target.closest('[data-route]');
     if(routeBtn){routeTo(routeBtn.dataset.route);return;}
     if(e.target.closest('#submit-draft-proposal')){void handleDraftProposalSubmission();return;}
+    if(e.target.closest('#pass-draft-pick')){void handleDraftPass(e.target.closest('#pass-draft-pick'));return;}
     const action=e.target.closest('[data-action]'); if(!action)return;
     const type=action.dataset.action;
     if(type==='open-team'){selectedRosterFilter='ALL';teamRosterViewMode='CURRENT';plannerPreviewTradeIds.clear();routeTo('team/'+action.dataset.team);}
@@ -5126,7 +5233,7 @@
   window.addEventListener('storage',e=>{if([OVERRIDE_KEY,SELECTION_OVERRIDE_KEY,COMM_ACTIONS_KEY,TRANSACTION_REVERSALS_KEY,DRAFT_STATE_KEY,PROPOSALS_KEY,SEASON_SETUP_KEY,SEASON_RESULTS_KEY,LIVE_FEED_KEY,OPENING_BANK_KEY,PROPOSAL_WINDOWS_KEY,SCORING_SNAPSHOTS_KEY,DRAFT_POOL_KEY,PLAYER_MASTER_KEY].includes(e.key)){if(e.key===PROPOSALS_KEY)proposalCache=getLocalProposals();backgroundRefreshUi();}if(e.key===REMEMBERED_TEAM_LOGIN_KEY&&!siteAccessGranted())populateAccessGate();});
 
   // Lightweight non-UI test surface used by the bundled QA script.
-  window.__PEGS_TEST__={appVersion:APP_VERSION,liveSyncDue:()=>liveSyncDue(),season:()=>currentSeason(),syncLive:(force=false,round=null)=>syncLiveProvider(force,round),sync:(force=true)=>syncFromServer({force}),historyHead:()=>getHistoryHead(),stateVersions:()=>getStateVersions(),effectiveRosters:()=>effectiveRosters(),missingScores:r=>missingScores(r),feedRecordFor:(n,c)=>feedRecordFor(n,c),registerPlayerFor:(n,c)=>registerPlayerFor(n,c),saveStatus:()=>saveStatus,pendingSaves:()=>pendingSaves.size,render,renderCommissionerControls,setIdentityForTest:(value)=>setIdentity(value),setProposalCacheForTest:(value)=>{proposalCache=Array.isArray(value)?value:[];},setPlannerPreviewTradeForTest:(id,on=true)=>{if(on)plannerPreviewTradeIds.add(String(id));else plannerPreviewTradeIds.delete(String(id));},setTeamRosterViewForTest:(view)=>{const v=String(view||'CURRENT').toUpperCase();teamRosterViewMode=['PLANNER','PROJECTED'].includes(v)?'PLANNER':'CURRENT';},plannerContext,plannerIssueList,rosterPlannerHtml,rosterWindowOfficialReadiness,rosterWindowLeagueReadinessHtml,getPlayerMaster,savePlayerMaster,reconcilePlayerMaster,playerMasterReadiness,currentSupercoachPlayer,playerMasterGateHtml,buildDraftPoolFromPlayerMaster,setCommissionerTabForTest:(tab)=>{commissionerTab=tab;renderCommissionerControls();},backupSheetRows,currentLocalRecoverySnapshot,writeArchiveWorkbook,completedWorkbookSeasonResults,recoveryStateSnapshot,ensure2026ArchiveBaseline,markInteractionDraft,clearInteractionDraft,backgroundRefreshUi,parseAflFixtureCsv,applySeasonFixtureRules,openingRoundBankingAllowed,normalizeSeasonSetup,newSeasonTemplate,seasonFinalsForRegularRounds,midSeasonDraftRound,seasonFixtureVerified,seasonFixtureCoverage,seasonActivationReadiness,seasonStructurePreview,roundPhaseStrip,generatePegsFixture,validatePegsFixture,saveSeasonSetup,getSeasonSetup,saveLiveFeed,getLiveFeed,getSelectionOverrides,saveSelectionOverrides,saveOpeningBank,getOpeningBank,calcTeamRound,effectiveRoundRecord,scoreCountForRoundRecord,topPlayersForRound,effectiveLadder,projectedLadderForRound,liveRoundBadge,liveFeedCompleteForRound,normalizeAvailabilityStatus,unavailableForProjection,mergeProviderTeamRecord,preSeasonDraftOrder,draftPickLedger,draftPoolPhase,teamRoundPlayers,availabilityInfo,currentSeason,effectiveCurrentRound,getProposalWindows,saveProposalWindows,proposalWindowOpen,normalizedDraftType,validateDraft,rosterCycleState,setRosterCyclePhase,rosterCyclePending,preSeasonRosterReady,rosterCycleBlocksRound,draftLifecycleReadiness,getScoringSnapshots,saveScoringSnapshots,captureScoringSnapshot,scoringSnapshotForRound,scoringRostersForRound,futureScoringRound,nextUnfinalizedScoringRound,effectiveRosters,rosterSummary,rosterIsLegal,getTransactionReversals,saveTransactionReversals,visibleLegacyTransactions,transactionRecords,transactionPickRefs,transactionDependency,reverseTransaction,verifyCommissionerPassword,commissionerLoggedIn,teamLoggedIn,loggedTeamKey,clearBackendSession,clearCommissionerSession,dismissDialog,tradeActionFor,tradeImpactHtml,activeProposalStatus,submitProposal,respondTrade,approveProposal,getDraftState,saveDraftState,draftOrder,currentDraftTeam,nextDraftTeam,draftSecondsRemaining,draftIsOvertime,pushDraftPickBackLocal,advanceDraftLocal,getFigureheadOverrides,saveFigureheadOverrides,figureheadPlayer,figureheadAverage,playerPhotoUrl,warmTeamPortraitCache,teamRookieBench,playerProfileRoundCeiling,playerSeasonScoreHistory,playerPerformance,ordinal,teamFixtureRows,personalisedCurrentRound,completedTeamFixtures,personalisedLadderData,transactionInvolvesTeam,teamDashboardData,renderPersonalizedHome,finalsConfig,calculatedFinalsBracket,effectiveFinals,roundLabel,seedFinalsAutomatically,closeCurrentSeason,finalizeRound,rememberedTeamLogin,saveRememberedTeamLogin,siteAccessGranted,lockSiteForLogin,settleEntryViewport,completeSiteEntry,populateAccessGate};
+  window.__PEGS_TEST__={appVersion:APP_VERSION,liveSyncDue:()=>liveSyncDue(),season:()=>currentSeason(),syncLive:(force=false,round=null)=>syncLiveProvider(force,round),sync:(force=true)=>syncFromServer({force}),historyHead:()=>getHistoryHead(),stateVersions:()=>getStateVersions(),effectiveRosters:()=>effectiveRosters(),missingScores:r=>missingScores(r),feedRecordFor:(n,c)=>feedRecordFor(n,c),registerPlayerFor:(n,c)=>registerPlayerFor(n,c),saveStatus:()=>saveStatus,pendingSaves:()=>pendingSaves.size,render,renderCommissionerControls,setIdentityForTest:(value)=>setIdentity(value),setProposalCacheForTest:(value)=>{proposalCache=Array.isArray(value)?value:[];},setPlannerPreviewTradeForTest:(id,on=true)=>{if(on)plannerPreviewTradeIds.add(String(id));else plannerPreviewTradeIds.delete(String(id));},setTeamRosterViewForTest:(view)=>{const v=String(view||'CURRENT').toUpperCase();teamRosterViewMode=['PLANNER','PROJECTED'].includes(v)?'PLANNER':'CURRENT';},plannerContext,plannerIssueList,rosterPlannerHtml,rosterWindowOfficialReadiness,rosterWindowLeagueReadinessHtml,getPlayerMaster,savePlayerMaster,reconcilePlayerMaster,playerMasterReadiness,currentSupercoachPlayer,playerMasterGateHtml,buildDraftPoolFromPlayerMaster,setCommissionerTabForTest:(tab)=>{commissionerTab=tab;renderCommissionerControls();},backupSheetRows,currentLocalRecoverySnapshot,writeArchiveWorkbook,completedWorkbookSeasonResults,recoveryStateSnapshot,ensure2026ArchiveBaseline,markInteractionDraft,clearInteractionDraft,backgroundRefreshUi,parseAflFixtureCsv,applySeasonFixtureRules,openingRoundBankingAllowed,normalizeSeasonSetup,newSeasonTemplate,seasonFinalsForRegularRounds,midSeasonDraftRound,seasonFixtureVerified,seasonFixtureCoverage,seasonActivationReadiness,seasonStructurePreview,roundPhaseStrip,generatePegsFixture,validatePegsFixture,saveSeasonSetup,getSeasonSetup,saveLiveFeed,getLiveFeed,getSelectionOverrides,saveSelectionOverrides,saveOpeningBank,getOpeningBank,calcTeamRound,effectiveRoundRecord,scoreCountForRoundRecord,topPlayersForRound,effectiveLadder,projectedLadderForRound,liveRoundBadge,liveFeedCompleteForRound,normalizeAvailabilityStatus,unavailableForProjection,mergeProviderTeamRecord,preSeasonDraftOrder,finalsAdjustedDraftOrder,draftPlacement,swapsUsed,retiredRosterPlayers,rosterSummary,draftPickLedger,draftPoolPhase,teamRoundPlayers,availabilityInfo,currentSeason,effectiveCurrentRound,getProposalWindows,saveProposalWindows,proposalWindowOpen,normalizedDraftType,validateDraft,rosterCycleState,setRosterCyclePhase,rosterCyclePending,preSeasonRosterReady,rosterCycleBlocksRound,draftLifecycleReadiness,getScoringSnapshots,saveScoringSnapshots,captureScoringSnapshot,scoringSnapshotForRound,scoringRostersForRound,futureScoringRound,nextUnfinalizedScoringRound,effectiveRosters,rosterSummary,rosterIsLegal,getTransactionReversals,saveTransactionReversals,visibleLegacyTransactions,transactionRecords,transactionPickRefs,transactionDependency,reverseTransaction,verifyCommissionerPassword,commissionerLoggedIn,teamLoggedIn,loggedTeamKey,clearBackendSession,clearCommissionerSession,dismissDialog,tradeActionFor,tradeImpactHtml,activeProposalStatus,submitProposal,respondTrade,approveProposal,getDraftState,saveDraftState,draftOrder,currentDraftTeam,nextDraftTeam,draftSecondsRemaining,draftIsOvertime,pushDraftPickBackLocal,advanceDraftLocal,getFigureheadOverrides,saveFigureheadOverrides,figureheadPlayer,figureheadAverage,playerPhotoUrl,warmTeamPortraitCache,teamRookieBench,playerProfileRoundCeiling,playerSeasonScoreHistory,playerPerformance,ordinal,teamFixtureRows,personalisedCurrentRound,completedTeamFixtures,personalisedLadderData,transactionInvolvesTeam,teamDashboardData,renderPersonalizedHome,finalsConfig,calculatedFinalsBracket,effectiveFinals,roundLabel,seedFinalsAutomatically,closeCurrentSeason,finalizeRound,rememberedTeamLogin,saveRememberedTeamLogin,siteAccessGranted,lockSiteForLogin,settleEntryViewport,completeSiteEntry,populateAccessGate};
 
   if('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('./sw.js').catch(()=>{});
   document.body.classList.remove('pegs-booting');

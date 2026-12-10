@@ -1899,13 +1899,23 @@
 
   function validPegsPosition(value){return Object.prototype.hasOwnProperty.call(D.rules.positionMax,String(value||'').trim().toUpperCase());}
   function positionChoices(value){return [...new Set(String(value||'').toUpperCase().split('/').map(x=>x.trim()).filter(validPegsPosition))];}
+  function fieldPositionCounts(fieldRows){
+    const posn=['DEF','MID','FWD','RUC'],caps=posn.map(p=>Number(D.rules.positionMax?.[p]||0)),base=[0,0,0,0],duals=[],rest=[];
+    for(const r of fieldRows){const opts=positionChoices(r.position);if(opts.length===1)base[posn.indexOf(opts[0])]++;else if(opts.length>1)(duals.length<6?duals:rest).push(opts);}
+    let combos=1;for(const d of duals)combos*=d.length;
+    let best=null,bestOv=null;
+    for(let c=0;c<combos;c++){const cnt=base.slice();let k=c;for(const d of duals){const j=k%d.length;k=Math.floor(k/d.length);cnt[posn.indexOf(d[j])]++;}
+      const ov=cnt.reduce((s,v,i)=>s+Math.max(0,v-caps[i]),0);if(bestOv===null||ov<bestOv){bestOv=ov;best=cnt;}if(bestOv===0)break;}
+    for(const d of rest){let room=null,pick=null;for(const p of d){const i=posn.indexOf(p);if(room===null||caps[i]-best[i]>room){room=caps[i]-best[i];pick=i;}}best[pick]++;}
+    return Object.fromEntries(posn.map((p,i)=>[p,best[i]]));
+  }
   function rosterSummary(rows){
     const main=Math.round(rows.filter(x=>String(x.contract).toLowerCase()==='main').reduce((s,x)=>s+Number(x.salary||0),0));
     const field=Math.round(rows.filter(x=>String(x.status).toLowerCase()==='field').reduce((s,x)=>s+Number(x.salary||0),0));
     const rookie=Math.round(rows.filter(x=>String(x.contract).toLowerCase()==='rookie').reduce((s,x)=>s+Number(x.salary||0),0));
     const fieldRows=rows.filter(x=>String(x.status).toLowerCase()==='field');
-    const counts={main:rows.filter(x=>String(x.contract).toLowerCase()==='main').length,rookie:rows.filter(x=>String(x.contract).toLowerCase()==='rookie').length,field:fieldRows.length,interchange:rows.filter(x=>String(x.status).toLowerCase()==='interchange').length,invalidFieldPositions:fieldRows.filter(x=>!validPegsPosition(x.position)).length};
-    for(const pos of Object.keys(D.rules.positionMax)) counts[pos]=fieldRows.filter(x=>String(x.position||'').toUpperCase()===pos).length;
+    const counts={main:rows.filter(x=>String(x.contract).toLowerCase()==='main').length,rookie:rows.filter(x=>String(x.contract).toLowerCase()==='rookie').length,field:fieldRows.length,interchange:rows.filter(x=>String(x.status).toLowerCase()==='interchange').length,invalidFieldPositions:fieldRows.filter(x=>!positionChoices(x.position).length).length};
+    Object.assign(counts,fieldPositionCounts(fieldRows));
     counts.mainPositions={};for(const pos of Object.keys(D.rules.positionMax)) counts.mainPositions[pos]=rows.filter(x=>String(x.contract).toLowerCase()==='main'&&String(x.position||'').toUpperCase()===pos).length;
     return {caps:{main,field,rookie},counts};
   }
@@ -2574,9 +2584,9 @@
   function interchangeRequestPanel(teamKey){
     if(!teamLoggedIn()||String(teamKey)!==loggedTeamKey())return '';
     const rows=effectiveRosters()[teamKey]||[],bench=rows.filter(p=>p.status==='Interchange').sort((a,b)=>a.player.localeCompare(b.player));
-    const inRows=bench.length?bench.map((p,i)=>{const choices=positionChoices(p.position);return `<div class="swap-in-row"><label class="swap-in-pick"><input type="checkbox" class="swap-in-check" id="proposal-swap-in-${i}" value="${esc(p.player)}"> <span>${esc(p.player)} · ${esc(p.position)} · ${money(p.salary)}</span></label>${choices.length>1?`<label class="swap-in-pos-label" for="proposal-swap-pos-${i}"><span class="visually-hidden">Field position for ${esc(p.player)}</span><select class="select swap-in-pos" id="proposal-swap-pos-${i}" data-player="${esc(p.player)}" disabled>${choices.map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join('')}</select></label>`:''}</div>`;}).join(''):'<div class="empty">No players are on the Interchange.</div>';
+    const inRows=bench.length?bench.map((p,i)=>`<div class="swap-in-row"><label class="swap-in-pick"><input type="checkbox" class="swap-in-check" id="proposal-swap-in-${i}" value="${esc(p.player)}"> <span>${esc(p.player)} · ${esc(p.position)} · ${money(p.salary)}</span></label></div>`).join(''):'<div class="empty">No players are on the Interchange.</div>';
     const outSlots=[1,2,3].map(i=>`<div class="field-group"><label for="proposal-swap-out-${i}">Field → Interchange${i>1?` ${i} (optional)`:''}</label><select class="select proposal-swap-out" id="proposal-swap-out-${i}">${playerOptions(teamKey,'Field',i>1?'No player':'Select field player')}</select></div>`).join('');
-    return `<section class="card card-pad team-interchange-request"><div class="section-title"><div><span class="eyebrow">Roster management</span><h2>Interchange Request</h2></div><span class="badge neutral">Commissioner approval</span></div><p class="muted-copy">One swap can move several players and counts as one of your ${D.rules.maxSwaps} swaps this season. Send at least one Field player to the Interchange and bring one or more Interchange players onto the Field. Each player coming on needs an open Field spot in his position, and the Field salary cap must still be met. Contracts and salaries stay unchanged.</p><input type="hidden" id="proposal-swap-team" value="${esc(teamKey)}"><div class="interchange-request-grid swap-multi"><fieldset class="swap-in-list"><legend>Interchange → Field</legend>${inRows}${bench.some(p=>positionChoices(p.position).length>1)?'<small class="field-help">Dual-position players: choose the PEGS position used on the Field.</small>':''}</fieldset><div class="swap-out-list">${outSlots}</div></div><div id="proposal-swap-validation" style="margin-top:14px"></div><div class="button-row"><button class="primary-button" id="submit-swap-proposal" disabled>Submit Interchange Request</button></div></section>`;
+    return `<section class="card card-pad team-interchange-request"><div class="section-title"><div><span class="eyebrow">Roster management</span><h2>Interchange Request</h2></div><span class="badge neutral">Commissioner approval</span></div><p class="muted-copy">One swap can move several players and counts as one of your ${D.rules.maxSwaps} swaps this season. Send at least one Field player to the Interchange and bring one or more Interchange players onto the Field. Each player coming on needs an open Field spot in his position (a dual-position Rookie can fill any of his positions), and the Field salary cap must still be met. Contracts, salaries and positions stay unchanged.</p><input type="hidden" id="proposal-swap-team" value="${esc(teamKey)}"><div class="interchange-request-grid swap-multi"><fieldset class="swap-in-list"><legend>Interchange → Field</legend>${inRows}</fieldset><div class="swap-out-list">${outSlots}</div></div><div id="proposal-swap-validation" style="margin-top:14px"></div><div class="button-row"><button class="primary-button" id="submit-swap-proposal" disabled>Submit Interchange Request</button></div></section>`;
   }
 
   function swapSeason(){return Number(rosterCycleState()?.season||currentSeason());}
@@ -2586,7 +2596,7 @@
   }
   function swapActionFor(teamKey,ins,outs){
     ins=(ins||[]).filter(x=>x&&x.player).map(x=>({player:x.player,position:String(x.position||'').toUpperCase()}));outs=[...new Set((outs||[]).filter(Boolean))];
-    return {type:'Rookie swap',status:'CONFIRMED',team:teamKey,playersIn:ins,playersOut:outs,playerIn:ins[0]?.player||'',playerInPosition:ins[0]?.position||'',playerOut:outs[0]||'',detail:`${ins.map(x=>`${x.player} → Field (${x.position})`).join('; ')}; ${outs.map(n=>`${n} → Interchange`).join('; ')}`};
+    return {type:'Rookie swap',status:'CONFIRMED',team:teamKey,playersIn:ins,playersOut:outs,playerIn:ins[0]?.player||'',playerInPosition:ins[0]?.position||'',playerOut:outs[0]||'',detail:`${ins.map(x=>`${x.player} → Field${x.position?` (${x.position})`:''}`).join('; ')}; ${outs.map(n=>`${n} → Interchange`).join('; ')}`};
   }
   function swapPayloadLegs(x){return swapLegs({playersIn:x?.playersIn,playersOut:x?.playersOut,playerIn:x?.playerIn,playerInPosition:x?.fieldPosition,playerOut:x?.playerOut});}
   // Why a swap can't go ahead, in plain words ('' when it can).
@@ -2594,7 +2604,7 @@
     const rows=before[teamKey]||[],problems=[];
     if(!ins.length)problems.push('Choose at least one Interchange player to come onto the Field.');
     if(!outs.length)problems.push('Choose at least one Field player to go to the Interchange.');
-    for(const leg of ins){const rec=rows.find(p=>p.player===leg.player);if(!rec||rec.status!=='Interchange')problems.push(`${leg.player} is not on the Interchange.`);else if(!positionChoices(rec.position).includes(String(leg.position||'').toUpperCase()))problems.push(`Choose a valid Field position for ${leg.player}.`);}
+    for(const leg of ins){const rec=rows.find(p=>p.player===leg.player);if(!rec||rec.status!=='Interchange')problems.push(`${leg.player} is not on the Interchange.`);}
     for(const name of outs){const rec=rows.find(p=>p.player===name);if(!rec||rec.status!=='Field')problems.push(`${name} is not on the Field.`);}
     if(problems.length)return problems;
     const after=effectiveRosters(swapActionFor(teamKey,ins,outs))[teamKey]||[],x=rosterSummary(after);
@@ -2609,19 +2619,7 @@
     const panel=document.querySelector('.team-interchange-request'),sv=document.getElementById('proposal-swap-validation'),submitSwap=document.getElementById('submit-swap-proposal');
     if(!panel||!sv||!submitSwap)return;
     const checks=[...panel.querySelectorAll('.swap-in-check')],outSel=[...panel.querySelectorAll('.proposal-swap-out')];
-    const posFor=name=>panel.querySelector(`.swap-in-pos[data-player="${CSS.escape(name)}"]`);
-    const recFor=name=>(effectiveRosters()[teamKey]||[]).find(p=>p.player===name);
-    const picked=()=>{
-      const outs=[...new Set(outSel.map(s=>s.value).filter(Boolean))];
-      const ins=checks.filter(c=>c.checked).map(c=>{const sel=posFor(c.value),choices=positionChoices(recFor(c.value)?.position||'');return {player:c.value,position:String(sel?.value||choices[0]||'').toUpperCase()};});
-      return {ins,outs};
-    };
-    // A dual-position player coming on starts in a position that still has a spot.
-    const suggestPositions=()=>{
-      const rows=effectiveRosters()[teamKey]||[],{outs}=picked(),taken={};
-      for(const p of rows)if(p.status==='Field'&&!outs.includes(p.player)){const k=String(p.position||'').toUpperCase();taken[k]=(taken[k]||0)+1;}
-      for(const c of checks){const sel=posFor(c.value);if(sel){sel.disabled=!c.checked;}if(!c.checked)continue;const choices=positionChoices(recFor(c.value)?.position||'');let pos=sel?.dataset.chosen?sel.value:'';if(!pos)pos=choices.find(q=>(taken[q]||0)<(D.rules.positionMax[q]||0))||choices[0]||'';if(sel&&!sel.dataset.chosen)sel.value=pos;taken[pos]=(taken[pos]||0)+1;}
-    };
+    const picked=()=>({ins:checks.filter(c=>c.checked).map(c=>({player:c.value,position:''})),outs:[...new Set(outSel.map(s=>s.value).filter(Boolean))]});
     const validateSwap=()=>{
       const {ins,outs}=picked(),before=effectiveRosters(),used=swapsUsed(teamKey),dup=outSel.map(s=>s.value).filter(Boolean).length!==outs.length;
       const touched=ins.length||outs.length,problems=touched?swapProblems(teamKey,ins,outs,before):[];
@@ -2634,12 +2632,11 @@
         +(touched&&problems.length?`<div class="notice danger"><strong>This request is blocked.</strong><ul class="swap-problems">${problems.map(p=>`<li>${esc(p)}</li>`).join('')}</ul></div>`:'');
       submitSwap.disabled=!ok;return ok;
     };
-    const refresh=()=>{suggestPositions();validateSwap();};
+    const refresh=()=>validateSwap();
     for(const c of checks)c.addEventListener('change',refresh);
     for(const s of outSel)s.addEventListener('change',refresh);
-    for(const sel of panel.querySelectorAll('.swap-in-pos'))sel.addEventListener('change',()=>{sel.dataset.chosen='1';validateSwap();});
     refresh();
-    submitSwap.addEventListener('click',async()=>{if(!validateSwap())return;const {ins,outs}=picked();try{await submitProposal({type:'SWAP',phase:'In-Season',proposerTeam:teamKey,payload:{playersIn:ins,playersOut:outs,playerIn:ins[0].player,fieldPosition:ins[0].position,playerOut:outs[0]}});toast('Interchange Request sent to the Commissioner.');renderTeamDetail(teamKey,true);}catch(e){toast(e.message||'Could not submit the Interchange Request.');}});
+    submitSwap.addEventListener('click',async()=>{if(!validateSwap())return;const {ins,outs}=picked();try{await submitProposal({type:'SWAP',phase:'In-Season',proposerTeam:teamKey,payload:{playersIn:ins,playersOut:outs,playerIn:ins[0].player,playerOut:outs[0]}});toast('Interchange Request sent to the Commissioner.');renderTeamDetail(teamKey,true);}catch(e){toast(e.message||'Could not submit the Interchange Request.');}});
   }
 
   function plannerProposalInvolvesTeam(p,teamKey){
@@ -2768,8 +2765,9 @@
     const regular=Number(activeSeasonSetup()?.pegsRegularRounds||20),regularScores=completedTeamFixtures(t.key).filter(x=>Number(x.round)<=regular).map(x=>Number(x.ownScore||0)).filter(Number.isFinite);
     const avg = regularScores.length ? Math.round(regularScores.reduce((a,b)=>a+b,0)/regularScores.length) : 0;
     const filters = ['ALL','DEF','MID','FWD','RUC','INTERCHANGE'];
-    const visible = roster.filter(p => selectedRosterFilter === 'ALL' || (selectedRosterFilter === 'INTERCHANGE' ? p.status === 'Interchange' : p.position === selectedRosterFilter));
-    const rows = [...visible].sort((a,b)=> (a.status===b.status?0:(a.status==='Field'?-1:1)) || ['DEF','MID','FWD','RUC'].indexOf(a.position)-['DEF','MID','FWD','RUC'].indexOf(b.position) || a.player.localeCompare(b.player));
+    const visible = roster.filter(p => selectedRosterFilter === 'ALL' || (selectedRosterFilter === 'INTERCHANGE' ? p.status === 'Interchange' : positionChoices(p.position).includes(selectedRosterFilter)));
+    const posRank = p => ['DEF','MID','FWD','RUC'].indexOf(positionChoices(p.position)[0]||'');
+    const rows = [...visible].sort((a,b)=> (a.status===b.status?0:(a.status==='Field'?-1:1)) || posRank(a)-posRank(b) || a.player.localeCompare(b.player));
     const teamViewControls=personalizedLanding?`<div class="my-team-view-controls"><span class="badge green">YOUR TEAM</span><label class="screen-reader-only" for="team-view-select">View another team</label><select class="select" id="team-view-select">${D.teams.map(x=>`<option value="${x.key}" ${x.key===t.key?'selected':''}>${esc(x.name)} (${esc(x.owner)})</option>`).join('')}</select></div>`:`<button class="secondary-button" data-route="teams">${teamLoggedIn()?'Back to My Team':'Back to teams'}</button>`;
     const officialHead=`<section class="card team-detail-head"><div class="team-figurehead-hero">${figurehead(t.key,'lg')}<span>${esc(figureheadPlayer(t.key).player)}</span></div><div><span class="badge ${displayLegal?'green':'red'}">${displayLegal?'All cap tests passed':'Roster requires review'}</span><h1>${esc(t.owner)}</h1><p>${esc(t.name)} - ${esc(t.code)}</p><div class="stat-strip" style="grid-template-columns:repeat(3,1fr);margin-bottom:0"><div class="stat-box"><span>Team score avg</span><strong>${avg}</strong></div><div class="stat-box"><span>Field players</span><strong>${displaySummary.counts.field}</strong></div><div class="stat-box"><span>Interchange</span><strong>${displaySummary.counts.interchange}</strong></div></div></div><div class="cap-stack">${capMeter('Main contract cap',displaySummary.caps.main,D.rules.mainContractCap)}${capMeter('Field cap',displaySummary.caps.field,D.rules.fieldCap)}${capMeter('Rookie contract cap',displaySummary.caps.rookie,D.rules.rookieContractCap)}</div></section>`;
     main.innerHTML = `${pageHeader(personalizedLanding?'My Franchise':'Franchise profile',t.name,plannerMode?`Planner projection · ${roster.length} players after included moves`:`Coach: ${t.owner} - ${officialRoster.length} contracted players`,teamViewControls)}
@@ -2931,18 +2929,20 @@
   }
   function draftPlacement(teamKey,price,pos,terms=draftTerms()){
     if(terms.contract==='Rookie')return 'Interchange';
-    const t=effectiveTeam(teamKey),max=Number(D.rules.positionMax[pos]||0);
-    return (t.counts.field||0)<D.rules.maxFieldPlayers&&(t.counts[pos]||0)<max&&Number(t.caps.field||0)+Number(price||0)<=D.rules.fieldCap?'Field':'Interchange';
+    const t=effectiveTeam(teamKey),fieldRows=(effectiveRosters()[teamKey]||[]).filter(r=>String(r.status).toLowerCase()==='field');
+    const fp=fieldPositionCounts([...fieldRows,{player:'',position:pos,status:'Field'}]),fits=Object.entries(D.rules.positionMax).every(([p,m])=>(fp[p]||0)<=m);
+    return (t.counts.field||0)<D.rules.maxFieldPlayers&&validPegsPosition(pos)&&fits&&Number(t.caps.field||0)+Number(price||0)<=D.rules.fieldCap?'Field':'Interchange';
   }
   function validateDraft(teamKey, player, contract, status, fixedPosition='') {
-    const price=Number(player?.price||player?.startPrice||0),pos=String(fixedPosition||String(player?.position||'').split('/')[0]).toUpperCase();
+    const terms=draftTerms(),isRookieDraft=terms.type==='Rookie Draft';
+    const price=Number(player?.price||player?.startPrice||0),pos=isRookieDraft?positionChoices(player?.position).join('/'):String(fixedPosition||String(player?.position||'').split('/')[0]).toUpperCase();
     const checks=[];if(!player)return checks;
-    const terms=draftTerms(),isRookieDraft=terms.type==='Rookie Draft',placement=draftPlacement(teamKey,price,pos,terms);
+    const placement=draftPlacement(teamKey,price,pos,terms);
     const rostered=rosteredNameMatcher();
     const validPositions=String(player?.position||'').toUpperCase().split('/').filter(Boolean);
     checks.push({label:'Player is currently unrostered',pass:!rostered.has(player.player,player.club),detail:player.player});
     checks.push({label:'Frozen draft price available',pass:price>0,detail:money(price)});
-    checks.push({label:'PEGS contract position',pass:Boolean(pos)&&validPositions.includes(pos),detail:pos||'Choose position'});
+    checks.push(isRookieDraft?{label:'Rookie positions (all kept)',pass:Boolean(pos),detail:pos||'No PEGS position'}:{label:'PEGS contract position',pass:Boolean(pos)&&validPositions.includes(pos),detail:pos||'Choose position'});
     const after=effectiveRosters({type:'Drafted',status:'CONFIRMED',team:teamKey,player:player.player,position:pos,contract:terms.contract,listStatus:placement,salary:price,contractEnd:terms.contractEnd})[teamKey]||[],x=rosterSummary(after);
     if(isRookieDraft){
       checks.push({label:'Rookie contract cap',pass:x.caps.rookie<=D.rules.rookieContractCap,detail:`${compactMoney(x.caps.rookie)} / ${compactMoney(D.rules.rookieContractCap)}`});
@@ -3037,7 +3037,7 @@
       <article class="card draft-sim"><span class="eyebrow">${ds.active?'Current selection':'Player explorer'}</span><h2>${ds.active?`${esc(team(currentTeam).name)} is on the clock`:'Draft selections are closed'}</h2><p class="muted-copy">${ds.active?'The available pool is the frozen pre-draft AFL/SuperCoach snapshot less players already on a PEGS list.':'You can inspect the most recently loaded player pool.'}</p>
       <div class="field-group"><label for="draft-search">Find available player</label><input class="search-input" id="draft-search" value="${esc(draftSearch)}" placeholder="Search player, club or position"></div>${draftPoolControlsHtml()}
       <div class="draft-search-results" id="draft-search-results">${draftPoolListHtml()}</div>
-      <div class="form-grid draft-terms-grid" style="margin-top:14px">${(()=>{const terms=draftTerms(ds);return `<div class="field-group"><span class="field-label" id="draft-terms-label">Contract terms</span><div class="draft-terms" role="group" aria-labelledby="draft-terms-label"><span class="eyebrow">${esc(terms.type==='Rookie Draft'?'Rookie Draft':terms.type+' Draft')}</span><strong>${esc(terms.title)}</strong><small>${esc(terms.detail)} Expires before the ${terms.contractEnd} season.</small></div></div>`;})()}<div class="field-group"><label for="draft-fixed-position">PEGS position for contract</label><select class="select" id="draft-fixed-position" ${selected?'':'disabled'}>${selected?String(selected.position||'').split('/').map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join(''):'<option>Select player first</option>'}</select></div></div>
+      <div class="form-grid draft-terms-grid" style="margin-top:14px">${(()=>{const terms=draftTerms(ds);return `<div class="field-group"><span class="field-label" id="draft-terms-label">Contract terms</span><div class="draft-terms" role="group" aria-labelledby="draft-terms-label"><span class="eyebrow">${esc(terms.type==='Rookie Draft'?'Rookie Draft':terms.type+' Draft')}</span><strong>${esc(terms.title)}</strong><small>${esc(terms.detail)} Expires before the ${terms.contractEnd} season.</small></div></div>`;})()}${draftTerms(ds).type==='Rookie Draft'?`<div class="field-group"><span class="field-label">Positions</span><input type="hidden" id="draft-fixed-position" value="${selected?esc(positionChoices(selected.position).join('/')):''}"><div class="draft-rookie-positions">${selected?esc(positionChoices(selected.position).join('/')||'-'):'Select player first'}</div><small class="field-help">A Rookie keeps all his SuperCoach positions. You'll nominate one only if you elevate him.</small></div>`:`<div class="field-group"><label for="draft-fixed-position">PEGS position for contract</label><select class="select" id="draft-fixed-position" ${selected?'':'disabled'}>${selected?String(selected.position||'').split('/').map(pos=>`<option value="${esc(pos)}">${esc(pos)}</option>`).join(''):'<option>Select player first</option>'}</select></div>`}</div>
       ${myTurn&&!draftTeamCanPick(currentTeam,ds)?`<div class="notice amber"><strong>You have no legal pick.</strong> Your list, open positions or cap room leave no player you can take, so this pick will be passed automatically.</div>`:''}${myTurn?`<div class="draft-pass-row"><button class="secondary-button" id="pass-draft-pick" type="button">Pass this pick</button><small>No player you want, or no room on your list? Pass and the draft moves to the next pick.</small></div>`:''}<div id="draft-check-output">${selected?draftCheckOutput(currentTeam,selected,draftTerms(ds).contract,draftTerms(ds).status,myTurn,false,String(selected.position||'').split('/')[0]):'<div class="notice" style="margin-top:16px">Select an available player to run the salary-cap, list-size and positional checks.</div>'}</div></article></section>`;
     startDraftTicker();
   }
@@ -3505,7 +3505,7 @@
     }
     if(p.type==='SWAP'){
       const x=p.payload||{},l=swapPayloadLegs(x),action=swapActionFor(p.proposerTeam,l.ins,l.outs),before=effectiveRosters(),rosters=effectiveRosters(action),problems=swapProblems(p.proposerTeam,l.ins,l.outs,before);
-      return `<div class="notice"><strong>One swap${l.ins.length+l.outs.length>2?` moving ${l.ins.length+l.outs.length} players`:''}:</strong> ${esc(l.ins.map(i=>`${i.player} onto the Field as ${String(i.position||'').toUpperCase()||'?'}`).join(', '))}; ${esc(l.outs.join(', '))} to the Interchange.</div>${problems.length?`<div class="notice danger"><strong>Blocked as things stand:</strong> ${esc(problems.join(' '))}</div>`:''}${rosterImpactTeamHtml(p.proposerTeam,before[p.proposerTeam]||[],rosters[p.proposerTeam]||[],'After proposed swap')}`;
+      return `<div class="notice"><strong>One swap${l.ins.length+l.outs.length>2?` moving ${l.ins.length+l.outs.length} players`:''}:</strong> ${esc(l.ins.map(i=>`${i.player}${i.position?` (${String(i.position).toUpperCase()})`:''}`).join(', '))} onto the Field; ${esc(l.outs.join(', '))} to the Interchange.</div>${problems.length?`<div class="notice danger"><strong>Blocked as things stand:</strong> ${esc(problems.join(' '))}</div>`:''}${rosterImpactTeamHtml(p.proposerTeam,before[p.proposerTeam]||[],rosters[p.proposerTeam]||[],'After proposed swap')}`;
     }
     if(p.type==='DELIST'){
       const x=p.payload||{},players=x.players||[],action={type:'Delisted',status:'CONFIRMED',team:p.proposerTeam,players},rosters=effectiveRosters(action);return `<div class="notice"><strong>Players to remove:</strong> ${esc(players.join(', '))}</div>`+capReadout(p.proposerTeam,rosters)+commissionerProjectedRosterHtml(p.proposerTeam);
@@ -4421,7 +4421,7 @@
   //  * League history is individual records replayed in the order things
   //    happened; the server rebuilds every roster itself.
   // =====================================================================
-  const APP_VERSION = '15.0.13';
+  const APP_VERSION = '15.0.14';
   const STATE_VERSIONS_KEY = 'pegs-state-versions-v15';
   const HISTORY_HEAD_KEY = 'pegs-history-head-v15';
   const RESULTS_VERSIONS_KEY = 'pegs-results-versions-v15';

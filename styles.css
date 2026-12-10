@@ -1444,3 +1444,5 @@ li.bad{border-color:rgba(227,38,54,.45)!important}
 .renewal-illegal{margin-top:10px}
 .planner-renewal-terms label{font-size:11px;color:#9fb1c1;font-weight:800}
 @media (max-width:520px){.irreversible-actions{flex-direction:column-reverse}.irreversible-actions button{width:100%}}
+.draft-rookie-positions{min-height:44px;display:flex;align-items:center;padding:0 14px;border-radius:12px;border:1px solid #29465e;background:#0d1e2d;font-weight:850;color:#e4edf4;letter-spacing:.02em}
+.field-label{display:block;font-size:12px;font-weight:800;color:#9fb1c1;margin-bottom:6px}

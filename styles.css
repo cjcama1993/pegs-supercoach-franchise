@@ -1434,3 +1434,13 @@ li.bad{border-color:rgba(227,38,54,.45)!important}
 .swap-out-list{display:grid;gap:10px;min-width:0}
 .swap-problems{margin:6px 0 0;padding-left:18px;display:grid;gap:3px}
 @media (max-width:780px){.interchange-request-grid.swap-multi{grid-template-columns:1fr}}
+/* v15.0.13: "can't be reversed" confirmation for coaches */
+.irreversible-dialog{width:min(520px,calc(100% - 28px))}
+.irreversible-dialog .notice.danger{background:rgba(227,38,54,.09);border-color:rgba(227,38,54,.45);color:#f1d6d9;line-height:1.5}
+.irreversible-question{margin:14px 0 4px;font-weight:800;color:#fff}
+.irreversible-actions{justify-content:flex-end;gap:10px;margin-top:16px}
+.team-renewals-card{margin-bottom:16px}
+.team-renewals-card .planner-renewals{margin:0}
+.renewal-illegal{margin-top:10px}
+.planner-renewal-terms label{font-size:11px;color:#9fb1c1;font-weight:800}
+@media (max-width:520px){.irreversible-actions{flex-direction:column-reverse}.irreversible-actions button{width:100%}}

@@ -428,9 +428,17 @@
     }
     return null;
   }
+  const SWAP_PHASES=['ROSTERS_LOCKED','MIDSEASON_LIST_PENDING','MIDSEASON_WINDOW_OPEN','POST_MIDSEASON_LOCKED','FINALS'];
+  // Why Interchange Requests are closed right now ('' when they're open).
+  function swapClosedReason(){
+    const ph=String(rosterCycleState()?.phase||''),d=getDraftState();
+    if(d?.active)return 'Interchange Requests reopen when the draft ends.';
+    if(ph&&!SWAP_PHASES.includes(ph))return ph==='MIDSEASON_DRAFT'?'Interchange Requests reopen when the Mid-Season Draft ends.':"Interchange Requests open once the season's lists are locked, after the Rookie Draft.";
+    return '';
+  }
   function proposalWindowOpen(type,phase=''){
     const kind=String(type||'').toUpperCase(),w=getProposalWindows();
-    if(kind==='SWAP')return true;
+    if(kind==='SWAP')return !swapClosedReason();
     if(kind==='DRAFT_PICK'){const d=getDraftState();return Boolean(d.active)&&(!phase||String(d.type||'')===String(phase));}
     const slot=kind==='TRADE'?w.trade:kind==='DELIST'?w.delist:kind==='ELEVATION'?w.elevation:kind==='RENEWAL'?w.delist:null;
     return Boolean(slot?.open)&&(!phase||String(slot.phase||'')===String(phase));
@@ -708,6 +716,28 @@
       proposalCache = (rows || []).map(normalizeProposal).filter(Boolean);
     } catch (e) { console.warn('Proposal sync unavailable', e); }
     return proposalCache;
+  }
+  // Waiting trades / Interchange Requests holding any of these players (my side only).
+  function requestsHolding(teamKey,names){
+    const want=new Set((names||[]).map(canonicalPlayerName)),me=String(teamKey||'').toUpperCase(),out=[];
+    for(const p of proposalCache){
+      if(!activeProposalStatus(p.status)||!['TRADE','SWAP'].includes(String(p.type).toUpperCase()))continue;
+      const proposer=String(p.proposerTeam||'').toUpperCase(),counter=String(p.counterpartyTeam||'').toUpperCase(),x=p.payload||{};
+      if(proposer!==me&&!(p.type==='TRADE'&&counter===me))continue;
+      let mine=[];
+      if(p.type==='SWAP'){const l=swapPayloadLegs(x);mine=[...l.ins.map(i=>i.player),...l.outs];}
+      else if(proposer===me)mine=[...(x.assetsA?.players||[]),...(x.conditionalDelistsA||[])];
+      else mine=[...(x.assetsB?.players||[]),...(x.conditionalDelistsB||[])];
+      const held=[...new Set(mine.filter(n=>typeof n==='string'&&want.has(canonicalPlayerName(n))))];
+      if(held.length)out.push({id:p.id,type:p.type,status:String(p.status).toUpperCase(),other:proposer===me?counter:proposer,iProposed:proposer===me,held});
+    }
+    return out;
+  }
+  function holdingLabel(h){
+    if(h.type==='SWAP')return 'your Interchange Request';
+    const who=team(h.other)?.name||h.other;
+    if(h.status==='AWAITING_COMMISSIONER')return `your agreed trade with ${who}`;
+    return h.iProposed?`your trade offer to ${who}`:`${who}'s trade offer to you`;
   }
   function confirmIrreversible({title,body,confirmLabel}){
     return new Promise(resolve=>{
@@ -2583,6 +2613,8 @@
 
   function interchangeRequestPanel(teamKey){
     if(!teamLoggedIn()||String(teamKey)!==loggedTeamKey())return '';
+    const closedWhy=swapClosedReason();
+    if(closedWhy)return `<section class="card card-pad team-interchange-request is-closed"><div class="section-title"><div><span class="eyebrow">Roster management</span><h2>Interchange Request</h2></div><span class="badge neutral">Closed</span></div><div class="notice">${esc(closedWhy)} Swaps used in ${swapSeason()}: ${swapsUsed(teamKey)} / ${D.rules.maxSwaps}.</div></section>`;
     const rows=effectiveRosters()[teamKey]||[],bench=rows.filter(p=>p.status==='Interchange').sort((a,b)=>a.player.localeCompare(b.player));
     const inRows=bench.length?bench.map((p,i)=>`<div class="swap-in-row"><label class="swap-in-pick"><input type="checkbox" class="swap-in-check" id="proposal-swap-in-${i}" value="${esc(p.player)}"> <span>${esc(p.player)} · ${esc(p.position)} · ${money(p.salary)}</span></label></div>`).join(''):'<div class="empty">No players are on the Interchange.</div>';
     const outSlots=[1,2,3].map(i=>`<div class="field-group"><label for="proposal-swap-out-${i}">Field → Interchange${i>1?` ${i} (optional)`:''}</label><select class="select proposal-swap-out" id="proposal-swap-out-${i}">${playerOptions(teamKey,'Field',i>1?'No player':'Select field player')}</select></div>`).join('');
@@ -2598,7 +2630,7 @@
     ins=(ins||[]).filter(x=>x&&x.player).map(x=>({player:x.player,position:String(x.position||'').toUpperCase()}));outs=[...new Set((outs||[]).filter(Boolean))];
     return {type:'Rookie swap',status:'CONFIRMED',team:teamKey,playersIn:ins,playersOut:outs,playerIn:ins[0]?.player||'',playerInPosition:ins[0]?.position||'',playerOut:outs[0]||'',detail:`${ins.map(x=>`${x.player} → Field${x.position?` (${x.position})`:''}`).join('; ')}; ${outs.map(n=>`${n} → Interchange`).join('; ')}`};
   }
-  function swapPayloadLegs(x){return swapLegs({playersIn:x?.playersIn,playersOut:x?.playersOut,playerIn:x?.playerIn,playerInPosition:x?.fieldPosition,playerOut:x?.playerOut});}
+  function swapPayloadLegs(x){const l=swapLegs({playersIn:x?.playersIn,playersOut:x?.playersOut,playerIn:x?.playerIn,playerOut:x?.playerOut});return {ins:l.ins.map(i=>({player:i.player,position:''})),outs:l.outs};}
   // Why a swap can't go ahead, in plain words ('' when it can).
   function swapProblems(teamKey,ins,outs,before=effectiveRosters()){
     const rows=before[teamKey]||[],problems=[];
@@ -3203,7 +3235,7 @@
     const tradeStatus=tradeOpen?`<span class="badge green">OPEN · ${esc(tradePhase)}</span>`:'<span class="badge red">CLOSED</span>',delistStatus=delistOpen?`<span class="badge green">OPEN · ${esc(delistPhase)}</span>`:'<span class="badge red">CLOSED</span>',elevationStatus=elevationOpen?`<span class="badge green">OPEN · ${esc(elevationPhase)}</span>`:'<span class="badge red">CLOSED</span>';
     const pendingMine=logged?proposalCache.filter(p=>activeProposalStatus(p.status)&&(p.proposerTeam===myTeam||p.counterpartyTeam===myTeam)&&p.type!=='DRAFT_PICK'):[],incoming=logged?incomingTradeRequests():[];
     const sideWord=side=>side==='a'?'You send':'They send';
-    const playerSlots=(side,key='')=>[1,2,3].map(i=>`<div class="field-group"><label for="proposal-player-${side}-${i}"><span class="visually-hidden">${sideWord(side)}: </span>Player ${i} (optional)</label><select class="select proposal-player" id="proposal-player-${side}-${i}" data-side="${side}" ${key&&tradeOpen?'':'disabled'}>${playerOptions(key,null,'No player')}</select></div>`).join('');
+    const playerSlots=(side,key='')=>[1,2,3].map(i=>`<div class="field-group"><label for="proposal-player-${side}-${i}"><span class="visually-hidden">${sideWord(side)}: </span>Player ${i} (optional)</label><select class="select proposal-player" id="proposal-player-${side}-${i}" data-side="${side}" ${key&&tradeOpen?'':'disabled'}>${tradePlayerOptions(key,'No player')}</select></div>`).join('');
     const pickSlots=(side,key='',phase=tradePhase)=>[1,2,3].map(i=>`<div class="field-group"><label for="proposal-pick-${side}-${i}"><span class="visually-hidden">${sideWord(side)}: </span>Draft pick ${i} (optional)</label><select class="select proposal-pick" id="proposal-pick-${side}-${i}" data-side="${side}" ${key&&tradeOpen?'':'disabled'}>${pickOptions(key,phase,'No pick')}</select></div>`).join('');
     const conditionalDelistSlots=(side,key='')=>[1,2,3].map(i=>`<div class="field-group"><label for="proposal-delist-${side}-${i}"><span class="visually-hidden">${side==='a'?'Your team':'Their team'}: </span>Conditional delist ${i} (optional)</label><select class="select proposal-conditional-delist" id="proposal-delist-${side}-${i}" data-side="${side}" ${key&&conditionalDelistOpen?'':'disabled'}>${playerOptions(key,null,'No conditional delist')}</select></div>`).join('');
     const incomingCards=incoming.map(p=>{const x=p.payload||{},a=x.assetsA||{players:[],picks:[]},b=x.assetsB||{players:[],picks:[]},da=x.conditionalDelistsA||[],db=x.conditionalDelistsB||[],after=effectiveRosters(tradeActionFor(p.proposerTeam,p.counterpartyTeam,a,b,da,db)),legalNow=rosterIsLegal(after[p.proposerTeam]||[])&&rosterIsLegal(after[p.counterpartyTeam]||[]);return `<article class="proposal-card incoming-trade-card"><div class="proposal-card-head"><div>${teamIdentity(p.proposerTeam,'sm')}<span class="badge ${legalNow?'amber':'red'}">${legalNow?'YOUR DECISION':'NOW BLOCKED'}</span></div><time>${fmtDate(p.createdAt)}</time></div><strong>Trade request from ${esc(team(p.proposerTeam).owner)}</strong><p>${esc(proposalSummary(p))}</p>${(da.length||db.length)?'<div class="notice conditional-trade-note"><strong>Conditional delistings included.</strong> These players are removed only if you accept this trade and the Commissioner approves the whole transaction.</div>':''}${tradeVisualAssetsHtml(p.proposerTeam,p.counterpartyTeam,a,b,p.phase||'Pre-Season',da,db)}${tradeImpactHtml(p.proposerTeam,p.counterpartyTeam,a,b,da,db)}${legalNow?'':`<div class="notice danger"><strong>This trade cannot currently be accepted.</strong> One or both franchises would breach a salary, list or Field-position rule after all trade assets and conditional delistings are applied.</div>`}<div class="button-row"><button class="primary-button" data-trade-accept="${esc(p.id)}" ${legalNow?'':'disabled'}>${legalNow?'Accept whole trade & send to Commissioner':'Cannot accept'}</button><button class="secondary-button" data-trade-decline="${esc(p.id)}">Decline</button></div></article>`;}).join('');
@@ -3211,7 +3243,7 @@
     const rookieOptions=logged?`<option value="">Select rookie player</option>`+(effectiveRosters()[myTeam]||[]).filter(p=>String(p.contract).toLowerCase()==='rookie').sort((a,b)=>a.player.localeCompare(b.player)).map(p=>`<option value="${esc(p.player)}">${esc(p.player)} · ${esc(p.position)} · ${esc(p.status)} · ${money(p.salary)}</option>`).join(''):'';
     const teamTools=logged?`${incoming.length?`<section class="card card-pad incoming-trades"><div class="section-title"><div><span class="eyebrow">Action required</span><h2>Trade requests</h2></div><span class="badge amber">${incoming.length}</span></div><div class="proposal-list">${incomingCards}</div></section>`:''}
       <section class="proposal-grid"><article class="card card-pad"><div class="section-title"><div><span class="eyebrow">${esc(team(myTeam).owner)} proposes</span><h2>Trade proposal</h2></div>${tradeStatus}</div>
-      ${tradeOpen?`<div class="notice"><strong>${esc(tradePhase)} trading is open.</strong> PEGS checks both franchises before allowing submission. The other coach must accept before the Commissioner sees it.${conditionalDelistOpen?' Because delisting is also open, this trade can include up to three conditional delistings for each franchise.':' Conditional trade delistings are available only while the roster window is open.'}</div>`:`<div class="notice danger"><strong>Trading is closed.</strong></div>`}<input type="hidden" id="proposal-phase" value="${esc(tradePhase)}"><input type="hidden" id="proposal-team-a" value="${esc(myTeam)}">
+      ${tradeOpen?`<div class="notice"><strong>${esc(tradePhase)} trading is open.</strong> PEGS checks both franchises before allowing submission. The other coach must accept before the Commissioner sees it. Rookie-contract players can't be traded until they're elevated to a Main contract.${conditionalDelistOpen?' Because delisting is also open, this trade can include up to three conditional delistings for each franchise.':' Conditional trade delistings are available only while the roster window is open.'}</div>`:`<div class="notice danger"><strong>Trading is closed.</strong></div>`}<input type="hidden" id="proposal-phase" value="${esc(tradePhase)}"><input type="hidden" id="proposal-team-a" value="${esc(myTeam)}">
       <div class="form-grid" style="margin-top:14px"><div class="field-group"><label for="proposal-team-a-name">Your team</label><input class="search-input" id="proposal-team-a-name" value="${esc(team(myTeam).name)} (${esc(team(myTeam).owner)})" disabled></div><div class="field-group"><label for="proposal-team-b">Trade partner</label><select class="select" id="proposal-team-b" ${tradeOpen?'':'disabled'}><option value="">Select trade partner…</option>${D.teams.filter(t=>t.key!==myTeam).map(t=>`<option value="${t.key}">${esc(t.name)} (${esc(t.owner)})</option>`).join('')}</select></div><div id="proposal-pick-owner-note" class="field-help"></div></div>
       <div class="trade-sides"><div class="trade-side"><h3 id="proposal-side-a-title">${esc(team(myTeam).name)} sends</h3><div id="proposal-side-a-players">${playerSlots('a',myTeam)}</div><div id="proposal-side-a-picks">${pickSlots('a',myTeam)}</div>${conditionalDelistOpen?`<div class="conditional-delist-builder"><div class="conditional-delist-builder-head"><span class="eyebrow">Conditional on this trade</span><strong>Delist up to 3</strong></div><p>Only occurs if the complete trade is accepted and approved.</p><div id="proposal-side-a-delists">${conditionalDelistSlots('a',myTeam)}</div></div>`:''}</div><div class="trade-arrow">⇄</div><div class="trade-side"><h3 id="proposal-side-b-title">Trade partner sends</h3><div id="proposal-side-b-players">${playerSlots('b')}</div><div id="proposal-side-b-picks">${pickSlots('b')}</div>${conditionalDelistOpen?`<div class="conditional-delist-builder"><div class="conditional-delist-builder-head"><span class="eyebrow">Conditional on this trade</span><strong>Delist up to 3</strong></div><p>The other coach accepts these delistings as part of the whole trade.</p><div id="proposal-side-b-delists">${conditionalDelistSlots('b')}</div></div>`:''}</div></div>
       <div class="trade-visual-title"><div><span class="eyebrow">Visual proposal</span><h3>Complete trade package</h3></div><span>Players, picks and conditional delistings update live as you build the trade.</span></div><div id="proposal-trade-visual" class="trade-visual-shell"><div class="trade-visual-empty trade-visual-empty-wide">Choose a trade partner to open the visual trade board.</div></div>
@@ -3262,12 +3294,16 @@
       if(!sure)return;submitElevation.disabled=true;
       try{await submitProposal({type:'ELEVATION',phase:elevationPhase,proposerTeam:myTeam,payload:{quoteId:elevationQuote.quoteId,player:rec.player,position:pos,season:Number(elevationQuote.season||elevationSeason),oldSalary:Number(rec.salary||0),oldPosition:rec.position||'',newSalary:Number(elevationQuote.price||0),contractEnd:Number(elevationQuote.contractEnd||contractTerms.contractEnd),contractTermYears:Number(elevationQuote.termYears||contractTerms.years),quoteSource:elevationQuote.source||`Confirmed ${elevationPhase} SuperCoach master list`,quoteExpiresAt:elevationQuote.expiresAt||''}});toast(`${rec.player} elevated to a ${contractTerms.label} Main contract.`);renderTransactions();}catch(e){submitElevation.disabled=false;toast(e.message||'Could not elevate this Rookie.');}});
     const dp=document.getElementById('proposal-delist-players'),dv=document.getElementById('proposal-delist-validation'),submitDelist=document.getElementById('submit-delist-proposal'),pendingNames=new Set(proposalCache.filter(p=>activeProposalStatus(p.status)&&p.type==='DELIST'&&p.proposerTeam===myTeam).flatMap(p=>p.payload?.players||[]));
-    const roster=(effectiveRosters()[myTeam]||[]).slice().sort((a,b)=>String(a.position).localeCompare(String(b.position))||String(a.player).localeCompare(String(b.player)));dp.innerHTML=delistOpen?(roster.map(p=>`<label class="delist-check ${pendingNames.has(p.player)?'pending':''}"><input type="checkbox" class="proposal-delist-player" value="${esc(p.player)}" ${pendingNames.has(p.player)?'disabled':''}><span><strong>${esc(p.player)}</strong><small>${esc(p.position)} · ${esc(p.contract)} · ${esc(p.status)} · ${money(p.salary)}${pendingNames.has(p.player)?' · already pending':''}</small></span></label>`).join('')||'<div class="empty">No players on this roster.</div>'):'<div class="empty">Delisting is closed.</div>';
-    const selectedDelists=()=>[...document.querySelectorAll('.proposal-delist-player:checked')].map(x=>x.value),validateDelist=()=>{const chosen=selectedDelists(),owned=new Set(roster.map(p=>p.player)),ok=delistOpen&&chosen.length>0&&chosen.every(x=>owned.has(x));dv.innerHTML=chosen.length?`<div class="notice"><strong>${chosen.length} player${chosen.length===1?'':'s'} selected.</strong> They leave ${esc(team(myTeam).name)} as soon as you confirm. This can't be reversed.</div>`:'<div class="notice">Select at least one player.</div>';submitDelist.disabled=!ok;return ok;};document.querySelectorAll('.proposal-delist-player').forEach(x=>x.addEventListener('change',validateDelist));validateDelist();submitDelist?.addEventListener('click',async()=>{if(!validateDelist())return;const players=selectedDelists(),list=players.join(', '),many=players.length>1;
+    const roster=(effectiveRosters()[myTeam]||[]).slice().sort((a,b)=>String(a.position).localeCompare(String(b.position))||String(a.player).localeCompare(String(b.player)));dp.innerHTML=delistOpen?(roster.map(p=>`<label class="delist-check ${pendingNames.has(p.player)?'pending':''}"><input type="checkbox" class="proposal-delist-player" value="${esc(p.player)}" ${pendingNames.has(p.player)?'disabled':''}><span><strong>${esc(p.player)}</strong><small>${esc(p.position)} · ${esc(p.contract)} · ${esc(p.status)} · ${money(p.salary)}${pendingNames.has(p.player)?' · already pending':''}${(()=>{const h=requestsHolding(myTeam,[p.player])[0];return h?` · in ${esc(holdingLabel(h))}`:'';})()}</small></span></label>`).join('')||'<div class="empty">No players on this roster.</div>'):'<div class="empty">Delisting is closed.</div>';
+    const selectedDelists=()=>[...document.querySelectorAll('.proposal-delist-player:checked')].map(x=>x.value),validateDelist=()=>{const chosen=selectedDelists(),owned=new Set(roster.map(p=>p.player)),holds=requestsHolding(myTeam,chosen),agreed=holds.filter(h=>h.type==='TRADE'&&h.status==='AWAITING_COMMISSIONER'),others=holds.filter(h=>!agreed.includes(h)),ok=delistOpen&&chosen.length>0&&chosen.every(x=>owned.has(x))&&!agreed.length;
+      dv.innerHTML=!chosen.length?'<div class="notice">Select at least one player.</div>'
+        :agreed.length?`<div class="notice danger"><strong>Can't delist yet.</strong> ${agreed.map(h=>`${esc(h.held.join(', '))} ${h.held.length===1?'is':'are'} in ${esc(holdingLabel(h))}, which is waiting for the Commissioner`).join('; ')}. Ask the Commissioner to reject that trade first.</div>`
+        :`<div class="notice"><strong>${chosen.length} player${chosen.length===1?'':'s'} selected.</strong> They leave ${esc(team(myTeam).name)} as soon as you confirm. This can't be reversed.${others.length?` It also withdraws ${esc(others.map(holdingLabel).join(', '))}.`:''}</div>`;
+      submitDelist.disabled=!ok;return ok;};document.querySelectorAll('.proposal-delist-player').forEach(x=>x.addEventListener('change',validateDelist));validateDelist();submitDelist?.addEventListener('click',async()=>{if(!validateDelist())return;const players=selectedDelists(),list=players.join(', '),many=players.length>1,holdsNow=requestsHolding(myTeam,players);
       const sure=await confirmIrreversible({title:`Delist ${many?`${players.length} players`:players[0]}?`,confirmLabel:many?`Yes, delist ${players.length} players`:`Yes, delist ${players[0]}`,
-        body:`<div class="notice danger"><strong>This can't be reversed.</strong> ${esc(list)} ${many?'leave':'leaves'} ${esc(team(myTeam).name)} straight away. There's no Commissioner approval and no undo.</div><p class="irreversible-question">Are you sure you want to delist ${esc(list)}?</p>`});
+        body:`<div class="notice danger"><strong>This can't be reversed.</strong> ${esc(list)} ${many?'leave':'leaves'} ${esc(team(myTeam).name)} straight away. There's no Commissioner approval and no undo.</div>${holdsNow.length?`<div class="notice amber"><strong>This also ${holdsNow.length===1?'withdraws':'withdraws these'}:</strong><ul class="irreversible-withdraws">${holdsNow.map(h=>`<li>${esc(holdingLabel(h)).replace(/^./,c=>c.toUpperCase())} (${esc(h.held.join(', '))})${h.type==='TRADE'&&!h.iProposed?' – it will be declined':''}</li>`).join('')}</ul></div>`:''}<p class="irreversible-question">Are you sure you want to delist ${esc(list)}?</p>`});
       if(!sure)return;submitDelist.disabled=true;
-      try{await submitProposal({type:'DELIST',phase:delistPhase,proposerTeam:myTeam,payload:{players}});toast(`${list} delisted.`);renderTransactions();}catch(e){submitDelist.disabled=false;toast(e.message||'Could not delist.');}});
+      try{await submitProposal({type:'DELIST',phase:delistPhase,proposerTeam:myTeam,payload:{players,withdraw:holdsNow.map(h=>h.id)}});toast(`${list} delisted.${holdsNow.length?` Withdrawn: ${holdsNow.map(holdingLabel).join(', ')}.`:''}`);renderTransactions();}catch(e){submitDelist.disabled=false;toast(e.message||'Could not delist.');}});
   }
 
   function renderHistory() {
@@ -3350,6 +3386,17 @@
   }
 
   function teamOptions(selected=''){return D.teams.map(t=>`<option value="${t.key}" ${t.key===selected?'selected':''}>${esc(t.name)} (${esc(t.owner)})</option>`).join('');}
+  function rookieTradeProblem(teamKey,names){
+    const rows=effectiveRosters()[teamKey]||[];
+    const r=(names||[]).map(n=>rows.find(p=>p.player===n)).find(p=>p&&String(p.contract||'').toLowerCase()==='rookie');
+    return r?`${r.player} is on a Rookie contract. Rookies can be traded only after they're elevated to a Main contract.`:'';
+  }
+  // Players a coach can trade: Main contracts. Rookies are listed, greyed out.
+  function tradePlayerOptions(teamKey,blank='No player'){
+    const rows=(effectiveRosters()[teamKey]||[]).slice().sort((a,b)=>a.player.localeCompare(b.player)),isRookie=p=>String(p.contract||'').toLowerCase()==='rookie';
+    return `<option value="">${blank}</option>`+rows.filter(p=>!isRookie(p)).map(p=>`<option value="${esc(p.player)}">${esc(p.player)} · ${esc(p.position)} · ${money(p.salary)}</option>`).join('')
+      +rows.filter(isRookie).map(p=>`<option value="${esc(p.player)}" disabled>${esc(p.player)} · Rookie contract (elevate to trade)</option>`).join('');
+  }
   function playerOptions(teamKey,status=null,blank='No player'){const rows=(effectiveRosters()[teamKey]||[]).filter(p=>!status||p.status===status);return `<option value="">${blank}</option>`+rows.sort((a,b)=>a.player.localeCompare(b.player)).map(p=>`<option value="${esc(p.player)}">${esc(p.player)} · ${esc(p.position)} · ${money(p.salary)}</option>`).join('');}
   function capReadout(teamKey,rosters=effectiveRosters()){
     const rows=rosters[teamKey]||[],x=rosterSummary(rows),legal=rosterIsLegal(rows);
@@ -3539,6 +3586,7 @@
       const x=p.payload||{},a=x.assetsA||{players:[],picks:[]},b=x.assetsB||{players:[],picks:[]},da=[...new Set((x.conditionalDelistsA||[]).filter(Boolean))],db=[...new Set((x.conditionalDelistsB||[]).filter(Boolean))],phase=normalizedDraftType(p.phase);
       if(da.length>3||db.length>3){return {error:'Trade approval blocked: maximum three conditional delistings per franchise.'};}
       if(da.some(name=>(a.players||[]).includes(name))||db.some(name=>(b.players||[]).includes(name))){return {error:'Trade approval blocked: a player cannot be both traded away and conditionally delisted.'};}
+      {const rk=rookieTradeProblem(p.proposerTeam,a.players)||rookieTradeProblem(p.counterpartyTeam,b.players);if(rk)return {error:`Trade approval blocked: ${rk} Reject this trade instead.`};}
       if(backendConfigured()){
         try{const serverCheck=await commissionerFetch('/rest/v1/rpc/pegs_validate_trade_payload',{method:'POST',body:JSON.stringify({p_team_a:p.proposerTeam,p_team_b:p.counterpartyTeam,p_phase:p.phase,p_payload:p.payload})});if(!serverCheck?.legal){return {error:'Trade approval blocked by current server roster rules.'};}}catch(e){return {error:e.message||'Trade validation failed.'};}
       }
@@ -3550,6 +3598,7 @@
       const fmt=v=>[...(v.players||[]),...(v.picks||[]).map(n=>pickLabel(n,phase))].join(', ')||'No assets',fmtDelists=names=>names.length?` · conditional delist ${names.join(', ')}`:'',pickTransfers=[...buildPickTransfers(p.proposerTeam,p.counterpartyTeam,a.picks||[],phase),...buildPickTransfers(p.counterpartyTeam,p.proposerTeam,b.picks||[],phase)];
       action={...test,teamA:p.proposerTeam,teamB:p.counterpartyTeam,phase,season:currentSeason(),effectiveFromRound:nextUnfinalizedScoringRound(),timestamp:new Date().toISOString(),picks:{[p.proposerTeam]:a.picks||[],[p.counterpartyTeam]:b.picks||[]},pickTransfers,detail:`${phase}: ${team(p.proposerTeam).owner} sends ${fmt(a)}${fmtDelists(da)} · ${team(p.counterpartyTeam).owner} sends ${fmt(b)}${fmtDelists(db)}`};
     }else if(p.type==='SWAP'){
+      if(swapClosedReason())return {error:`Swap approval blocked: ${swapClosedReason()} Reject this request instead.`};
       const x=p.payload||{},used=swapsUsed(p.proposerTeam),l=swapPayloadLegs(x),problems=swapProblems(p.proposerTeam,l.ins,l.outs);
       if(problems.length){return {error:`Swap approval blocked: ${problems[0]}`};}
       if(used>=D.rules.maxSwaps){return {error:`Swap approval blocked: ${team(p.proposerTeam).owner} has used all ${D.rules.maxSwaps} swaps for ${swapSeason()}.`};}
@@ -3938,7 +3987,7 @@
       const currentRows=official[t.key]||[],ctx=plannerContext(t.key,{includePreview:false}),currentLegal=rosterIsLegal(currentRows),projectedLegal=ctx.legal,pending=ctx.included.length,issues=plannerIssueList(ctx.projectedRows);
       return `<article class="cycle-readiness-team ${currentLegal?'is-ready':'is-review'}"><div class="cycle-readiness-team-head">${teamIdentity(t.key,'sm')}<div><strong>${esc(t.name)}</strong><small>${esc(t.owner)}</small></div><span class="badge ${currentLegal?'green':'red'}">${currentLegal?'OFFICIAL LEGAL':'OFFICIAL REVIEW'}</span></div><div class="cycle-readiness-team-meta"><span>Pending included <b>${pending}</b></span><span>Projected <b class="${projectedLegal?'planner-good':'planner-bad'}">${projectedLegal?'LEGAL':'REVIEW'}</b></span></div>${!projectedLegal&&issues.length?`<small class="cycle-readiness-issues">${esc(issues.join(' · '))}</small>`:''}</article>`;
     }).join('');
-    return `<section class="cycle-league-readiness"><div class="section-title"><div><span class="eyebrow">League readiness</span><h3>Official and projected roster check</h3><p>Projected includes submitted renewals/delistings/elevations, trades already accepted by both coaches, and automatic expiry of any remaining Rookie contracts in the preseason window. Every <strong>official</strong> roster must be legal and every expired Main contract must be renewed or removed before the window can close.</p></div><span class="badge ${officialIllegal.length||expired.length?'amber':'green'}">${officialIllegal.length||expired.length?`${officialIllegal.length+expired.length} TO REVIEW`:'ALL OFFICIAL ROSTERS READY'}</span></div><div class="cycle-readiness-grid">${cards}</div></section>`;
+    return `<section class="cycle-league-readiness"><div class="section-title"><div><span class="eyebrow">League readiness</span><h3>Official and projected roster check</h3><p>Projected includes trades already accepted by both coaches, Interchange Requests waiting for approval, and automatic expiry of any remaining Rookie contracts in the preseason window. Every <strong>official</strong> roster must be legal and every expired Main contract must be renewed or removed before the window can close.</p></div><span class="badge ${officialIllegal.length||expired.length?'amber':'green'}">${officialIllegal.length||expired.length?`${officialIllegal.length+expired.length} TO REVIEW`:'ALL OFFICIAL ROSTERS READY'}</span></div><div class="cycle-readiness-grid">${cards}</div></section>`;
   }
   function rosterCycleStatusCopy(cycle=rosterCycleState()){
     const setup=getSeasonSetup(),mid=midSeasonDraftRound(setup.midSeasonDraftAfterRound,setup.pegsRegularRounds);
@@ -4421,7 +4470,7 @@
   //  * League history is individual records replayed in the order things
   //    happened; the server rebuilds every roster itself.
   // =====================================================================
-  const APP_VERSION = '15.0.14';
+  const APP_VERSION = '15.0.15';
   const STATE_VERSIONS_KEY = 'pegs-state-versions-v15';
   const HISTORY_HEAD_KEY = 'pegs-history-head-v15';
   const RESULTS_VERSIONS_KEY = 'pegs-results-versions-v15';
@@ -5057,7 +5106,7 @@
     const [h,auth]=await Promise.all([commissionerRpc('pegs_health',{}),backendFetch('/rest/v1/pegs_roster_authority?select=team_key,roster',{},true,'commissioner').catch(()=>[])]);
     const server=Object.fromEntries((auth||[]).map(r=>[r.team_key,r.roster])),mine=effectiveRosters(),sig=rows=>JSON.stringify([...(rows||[])].map(p=>[nameKey(p.player),String(p.contract||''),Number(p.salary||0),String(p.position||'').toUpperCase(),String(p.status||''),Number(p.contractEnd||0)]).sort());
     const websiteDiff=v15Ready()?D.teams.map(t=>t.key).filter(k=>sig(server[k])!==sig(mine[k])):[];
-    healthCache={...h,websiteDiff,publicFiles:await publicDataFiles(),_at:Date.now()};
+    healthCache={...h,websiteDiff,_at:Date.now()};
     return healthCache;
   }
   // After the upgrade the league files live privately in Supabase. If the old
@@ -5079,8 +5128,8 @@
       {ok:!missing.length,warn:true,label:'Every score is matched',detail:missing.length?`${missing.length} rostered player${missing.length===1?' has':'s have'} no score although their club played: ${missing.slice(0,5).map(m=>m.player).join(', ')}${missing.length>5?'…':''}. Fix on the Players page.`:''},
       {ok:!old.length,warn:true,label:'Everyone is on the current version',detail:old.length?`${old.map(c=>c.teamKey?team(c.teamKey).owner:'Commissioner').join(', ')} last used an older version. They’ll be asked to reload.`:`${(h.clients||[]).length} device${(h.clients||[]).length===1?'':'s'} seen on ${latest}.`},
       {ok:backupAge<8,warn:true,label:'Recent restore point',detail:h.lastBackup?`Last saved ${relTime(h.lastBackup.at)} – ${h.lastBackup.label||h.lastBackup.reason}.`:'No restore point yet. Create one under Backups.'},
-      {ok:(h.notifications?.failed||0)===0,warn:true,label:'Notifications are being delivered',detail:h.notifications?`${h.notifications.subscriptions} device${h.notifications.subscriptions===1?'':'s'} signed up for alerts${h.notifications.pending?` · ${h.notifications.pending} waiting`:''}${h.notifications.failed?` · ${h.notifications.failed} failed this week`:''}.`:''},
-      ...(h.publicFiles?[{ok:!h.publicFiles.length,warn:true,label:'League data is private',detail:h.publicFiles.length?`${h.publicFiles.join(' and ')} ${h.publicFiles.length===1?'is':'are'} still on the website, so anyone with the address can download ${h.publicFiles.length===1?'it':'them'}. Remove ${h.publicFiles.length===1?'it':'them'} from GitHub (install guide, step 6).`:''}]:[])
+      {ok:(h.notifications?.failed||0)===0,warn:true,label:'Notifications are being delivered',detail:h.notifications?`${h.notifications.subscriptions} device${h.notifications.subscriptions===1?'':'s'} signed up for alerts${h.notifications.pending?` · ${h.notifications.pending} waiting`:''}${h.notifications.failed?` · ${h.notifications.failed} failed this week`:''}.`:''}
+
     ];
   }
   function healthListHtml(checks){
